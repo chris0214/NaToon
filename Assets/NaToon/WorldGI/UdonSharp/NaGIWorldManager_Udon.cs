@@ -6,10 +6,14 @@
 //
 // Usage in your VRChat World:
 //   1. Create a 32x32 ARGBHalf RenderTexture (Dimension = Cube, Generate Mips = ON) for the probe camera.
-//   2. Create a 4x1 ARGBHalf CustomRenderTexture (DoubleBuffered = ON, Update Mode = OnDemand) with a Material using
-//      shader "NaToon/World/NaGI ProbeToSH (CustomRenderTexture)", and assign the 32x32 Cube RT to its _ProbeCube slot.
+//   2. Create a 4x1 ARGBHalf CustomRenderTexture (DoubleBuffered = ON, Update Mode = OnDemand, Filter Mode = Point,
+//      Wrap Mode = Clamp) with a Material using shader "NaToon/World/NaGI ProbeToSH (CustomRenderTexture)", and assign
+//      the 32x32 Cube RT to its _ProbeCube slot.
 //   3. Attach NaGIWorldManager_Udon to your World GI Manager GameObject and assign probeCamera, probeCubemap, shIntegratorCRT.
 //------------------------------------------------------------------------------------------------------------------------------
+#if !UDONSHARP && (UDON || COMPILER_UDONSHARP)
+#define UDONSHARP
+#endif
 #if UDONSHARP
 using UdonSharp;
 using UnityEngine;
@@ -30,9 +34,11 @@ namespace NaToon.WorldGI
 
         [Header("Avatar -> World Dual-Foot Contact AO & Wall Bounce")]
         public bool enableCapsuleAO = true;
-        public float capsuleRadius = 0.24f;
+        public float capsuleRadius = 0.20f;
         public float capsuleAOStrength = 0.78f;
         public float footShadowSoftness = 1.0f;
+        public float wallBounceStrength = 0.30f;
+        public float bounceReachMeters = 1.10f;
         public float shoeHalfWidth = 0.052f;
         public float shoeLength = 0.165f;
         public float shoeForwardOffset = -0.008f;
@@ -40,6 +46,8 @@ namespace NaToon.WorldGI
         public Color defaultAvatarBounceColor = new Color(0.85f, 0.90f, 1.0f, 0.35f);
 
         private int _frame;
+        private bool _crtQueued;
+        private bool _crtReady;
         private VRCPlayerApi[] _players = new VRCPlayerApi[32];
         private VRCPlayerApi[] _nearest = new VRCPlayerApi[8];
         private float[] _nearestDistSq = new float[8];
@@ -78,34 +86,32 @@ namespace NaToon.WorldGI
             _idsInitialized = true;
         }
 
-        private void BindIntegratorGlobals()
+        private void ResetProbeState()
         {
             EnsurePropertyIds();
-            if (shIntegratorCRT != null)
-            {
-                VRCShader.SetGlobalTexture(_idSHTex, shIntegratorCRT);
-                VRCShader.SetGlobalFloat(_idUseTex, 1f);
-            }
+            _frame = 0;
+            _crtQueued = false;
+            _crtReady = false;
+            VRCShader.SetGlobalFloat(_idEnabled, 0f);
+            VRCShader.SetGlobalFloat(_idUseTex, 0f);
+            VRCShader.SetGlobalTexture(_idSHTex, Texture2D.blackTexture);
         }
 
         void Start()
         {
-            BindIntegratorGlobals();
+            ResetProbeState();
         }
 
         void OnEnable()
         {
-            // Re-bind CRT & _UdonNaGI_UseTex after any Disable -> Enable cycle!
-            BindIntegratorGlobals();
+            // Keep probe disabled until the first cubemap capture + CRT update pass completes
+            ResetProbeState();
         }
 
         void OnDisable()
         {
-            EnsurePropertyIds();
-            VRCShader.SetGlobalFloat(_idEnabled, 0f);
-            VRCShader.SetGlobalFloat(_idUseTex, 0f);
+            ResetProbeState();
             VRCShader.SetGlobalFloat(_idCapCount, 0f);
-            VRCShader.SetGlobalTexture(_idSHTex, Texture2D.blackTexture);
         }
 
         void LateUpdate()
@@ -114,7 +120,7 @@ namespace NaToon.WorldGI
             VRCPlayerApi local = Networking.LocalPlayer;
             if (local == null || !local.IsValid()) return;
 
-            // 1. Live Local Probe -> Double-Buffered GPU CRT SH Integrator (guarded against invalid/uncreated RTs on D3D12)
+            // 1. Live Local Probe -> Double-Buffered GPU CRT SH Integrator (guarded against uninitialized/uncreated RTs)
             if (probeCamera != null && probeCubemap != null && shIntegratorCRT != null
                 && probeCubemap.width > 0 && probeCubemap.height > 0
                 && shIntegratorCRT.width > 0 && shIntegratorCRT.height > 0)
@@ -123,6 +129,8 @@ namespace NaToon.WorldGI
                 if (!shIntegratorCRT.IsCreated()) shIntegratorCRT.Create();
                 if (!probeCubemap.IsCreated() || !shIntegratorCRT.IsCreated())
                 {
+                    _crtQueued = false;
+                    _crtReady = false;
                     VRCShader.SetGlobalFloat(_idEnabled, 0f);
                     VRCShader.SetGlobalFloat(_idUseTex, 0f);
                 }
@@ -131,24 +139,41 @@ namespace NaToon.WorldGI
                     Vector3 chest = local.GetBonePosition(HumanBodyBones.Chest);
                     if (chest == Vector3.zero) chest = local.GetPosition() + Vector3.up * 0.95f;
 
-                    _frame++;
-                    if (_frame % Mathf.Max(1, probeUpdateEveryNFrames) == 0)
+                    // CustomRenderTexture.Update(1) executes during the CRT update pass, so publish after 1 frame has completed!
+                    if (_crtQueued && !_crtReady) _crtReady = true;
+
+                    int interval = Mathf.Max(1, probeUpdateEveryNFrames);
+                    if (!_crtQueued || (_frame % interval == 0))
                     {
                         probeCamera.transform.position = chest;
                         VRCShader.SetGlobalFloat(_idEnabled, 0f);
-                        probeCamera.RenderToCubemap(probeCubemap, 63);
-                        shIntegratorCRT.Update(1);
+                        if (probeCamera.RenderToCubemap(probeCubemap, 63))
+                        {
+                            shIntegratorCRT.Update(1);
+                            _crtQueued = true;
+                        }
                     }
+                    _frame++;
 
-                    VRCShader.SetGlobalTexture(_idSHTex, shIntegratorCRT);
-                    VRCShader.SetGlobalFloat(_idUseTex, 1f);
-                    VRCShader.SetGlobalFloat(_idEnabled, 1f);
-                    VRCShader.SetGlobalFloat(_idBlend, probeBlend);
-                    VRCShader.SetGlobalVector(_idCenter, new Vector4(chest.x, chest.y, chest.z, 1f / Mathf.Max(probeInfluenceRadius, 0.5f)));
+                    if (_crtReady)
+                    {
+                        VRCShader.SetGlobalTexture(_idSHTex, shIntegratorCRT);
+                        VRCShader.SetGlobalFloat(_idUseTex, 1f);
+                        VRCShader.SetGlobalFloat(_idEnabled, 1f);
+                        VRCShader.SetGlobalFloat(_idBlend, probeBlend);
+                        VRCShader.SetGlobalVector(_idCenter, new Vector4(chest.x, chest.y, chest.z, 1f / Mathf.Max(probeInfluenceRadius, 0.5f)));
+                    }
+                    else
+                    {
+                        VRCShader.SetGlobalFloat(_idEnabled, 0f);
+                        VRCShader.SetGlobalFloat(_idUseTex, 0f);
+                    }
                 }
             }
             else
             {
+                _crtQueued = false;
+                _crtReady = false;
                 VRCShader.SetGlobalFloat(_idEnabled, 0f);
                 VRCShader.SetGlobalFloat(_idUseTex, 0f);
             }
@@ -200,7 +225,12 @@ namespace NaToon.WorldGI
                     }
                 }
 
-                Color linBounce = defaultAvatarBounceColor.linear;
+                float linR = Mathf.GammaToLinearSpace(defaultAvatarBounceColor.r);
+                float linG = Mathf.GammaToLinearSpace(defaultAvatarBounceColor.g);
+                float linB = Mathf.GammaToLinearSpace(defaultAvatarBounceColor.b);
+                float bounceAlpha = defaultAvatarBounceColor.a * wallBounceStrength;
+                float bounceReach = Mathf.Max(bounceReachMeters, 0.35f);
+                float bodyRad = Mathf.Max(capsuleRadius, 0.08f);
                 float backL = shoeLength * 0.24f;
                 float frontL = shoeLength * 0.76f;
                 float sw = Mathf.Max(shoeHalfWidth, 0.03f);
@@ -220,31 +250,35 @@ namespace NaToon.WorldGI
                     Vector3 fwd = p.GetRotation() * Vector3.forward;
                     fwd.y = 0f;
                     fwd = fwd.sqrMagnitude > 1e-4f ? fwd.normalized : Vector3.forward;
+                    Vector3 right = Vector3.Cross(Vector3.up, fwd).normalized;
 
                     Vector3 lf = p.GetBonePosition(HumanBodyBones.LeftFoot);
                     Vector3 lt = p.GetBonePosition(HumanBodyBones.LeftToes);
                     Vector3 rf = p.GetBonePosition(HumanBodyBones.RightFoot);
                     Vector3 rt = p.GetBonePosition(HumanBodyBones.RightToes);
-                    if (lf == Vector3.zero) lf = baseP + Vector3.up * 0.06f;
-                    if (rf == Vector3.zero) rf = baseP + Vector3.up * 0.06f;
-                    Vector3 lDir = (lt != Vector3.zero) ? (lt - lf) : fwd; lDir.y = 0f; lDir = lDir.sqrMagnitude > 1e-4f ? lDir.normalized : fwd;
-                    Vector3 rDir = (rt != Vector3.zero) ? (rt - rf) : fwd; rDir.y = 0f; rDir = rDir.sqrMagnitude > 1e-4f ? rDir.normalized : fwd;
+                    bool hasLF = lf != Vector3.zero;
+                    bool hasRF = rf != Vector3.zero;
+                    float standSpan = 0.09f + shoeLateralOffset;
+                    if (!hasLF) lf = baseP - right * standSpan + Vector3.up * 0.08f;
+                    if (!hasRF) rf = baseP + right * standSpan + Vector3.up * 0.08f;
+                    Vector3 lDir = (hasLF && lt != Vector3.zero) ? (lt - lf) : fwd; lDir.y = 0f; lDir = lDir.sqrMagnitude > 1e-4f ? lDir.normalized : fwd;
+                    Vector3 rDir = (hasRF && rt != Vector3.zero) ? (rt - rf) : fwd; rDir.y = 0f; rDir = rDir.sqrMagnitude > 1e-4f ? rDir.normalized : fwd;
 
-                    float lRefY = (lt != Vector3.zero) ? Mathf.Min(lf.y - 0.055f, lt.y - 0.020f) : (lf.y - 0.075f);
-                    float rRefY = (rt != Vector3.zero) ? Mathf.Min(rf.y - 0.055f, rt.y - 0.020f) : (rf.y - 0.075f);
+                    float lRefY = (hasLF && lt != Vector3.zero) ? Mathf.Min(lf.y - 0.055f, lt.y - 0.020f) : (lf.y - 0.075f);
+                    float rRefY = (hasRF && rt != Vector3.zero) ? Mathf.Min(rf.y - 0.055f, rt.y - 0.020f) : (rf.y - 0.075f);
                     float lY = Mathf.Max(lRefY, baseP.y + 0.005f);
                     float rY = Mathf.Max(rRefY, baseP.y + 0.005f);
 
                     Vector3 span = lf - rf; span.y = 0f;
-                    Vector3 lOut = span.sqrMagnitude > 1e-5f ? span.normalized : Vector3.left;
+                    Vector3 lOut = span.sqrMagnitude > 1e-5f ? span.normalized : -right;
                     Vector3 rOut = -lOut;
 
-                    Vector3 lBase = new Vector3(lf.x, lY, lf.z) + lDir * shoeForwardOffset + lOut * shoeLateralOffset;
-                    Vector3 rBase = new Vector3(rf.x, rY, rf.z) + rDir * shoeForwardOffset + rOut * shoeLateralOffset;
+                    Vector3 lBase = new Vector3(lf.x, lY, lf.z) + lDir * shoeForwardOffset + lOut * (hasLF ? shoeLateralOffset : 0f);
+                    Vector3 rBase = new Vector3(rf.x, rY, rf.z) + rDir * shoeForwardOffset + rOut * (hasRF ? shoeLateralOffset : 0f);
 
-                    _capA[capCount]   = new Vector4(hips.x, hips.y, hips.z, capsuleRadius);
-                    _capB[capCount]   = new Vector4(head.x, head.y, head.z, 1.10f);
-                    _capCol[capCount] = new Vector4(linBounce.r, linBounce.g, linBounce.b, defaultAvatarBounceColor.a);
+                    _capA[capCount]   = new Vector4(hips.x, hips.y, hips.z, bodyRad);
+                    _capB[capCount]   = new Vector4(head.x, head.y, head.z, bounceReach);
+                    _capCol[capCount] = new Vector4(linR, linG, linB, bounceAlpha);
                     _footLH[capCount] = new Vector4(lBase.x - lDir.x * backL,  lY, lBase.z - lDir.z * backL,  sw);
                     _footLT[capCount] = new Vector4(lBase.x + lDir.x * frontL, lY, lBase.z + lDir.z * frontL, sw);
                     _footRH[capCount] = new Vector4(rBase.x - rDir.x * backL,  rY, rBase.z - rDir.z * backL,  sw);

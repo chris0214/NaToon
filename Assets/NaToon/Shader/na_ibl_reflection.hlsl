@@ -13,6 +13,17 @@
 #ifndef NATOON_IBL_REFLECTION_INCLUDED
 #define NATOON_IBL_REFLECTION_INCLUDED
 
+#if defined(LIL_BRP) && defined(LIL_GET_ENVIRONMENT_REFLECTION)
+float3 naGetEnvReflectionSingleProbe(float3 viewDirection, float3 normalDirection, float perceptualRoughness, float3 positionWS)
+{
+    Unity_GlossyEnvironmentData glossIn = lilSetupGlossyEnvironmentData(viewDirection, normalDirection, perceptualRoughness);
+    #if defined(UNITY_SPECCUBE_BOX_PROJECTION)
+        glossIn.reflUVW = BoxProjectedCubemapDirection(glossIn.reflUVW, positionWS, unity_SpecCube0_ProbePosition, unity_SpecCube0_BoxMin, unity_SpecCube0_BoxMax);
+    #endif
+    return Unity_GlossyEnvironment(UNITY_PASS_TEXCUBE(unity_SpecCube0), unity_SpecCube0_HDR, glossIn);
+}
+#endif
+
 #if defined(LIL_BRP) && defined(UNITY_PASS_FORWARDBASE) && !defined(LIL_OUTLINE)
 
 void naApplyIBLReflection(inout lilFragData fd, float giActive, float3 giL0, float3 giL1r, float3 giL1g, float3 giL1b, float unlitKeep)
@@ -42,14 +53,14 @@ void naApplyIBLReflection(inout lilFragData fd, float giActive, float3 giL0, flo
     float mapMix = saturate(_NaIBLUseLilMaps);
     if (mapMix > 0.001)
     {
-        #if defined(LIL_FEATURE_SmoothnessTex)
+        #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_SmoothnessTex)
             float mapSmooth = LIL_SAMPLE_2D_ST(_SmoothnessTex, sampler_MainTex, fd.uvMain).r;
             float mapRough = clamp(1.0 - mapSmooth * saturate(_Smoothness), 0.04, 0.98);
             rough = lerp(rough, mapRough, mapMix);
         #endif
-        #if defined(LIL_FEATURE_MetallicGlossMap)
+        #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_MetallicGlossMap)
             float mapMetal = LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r * saturate(_Metallic);
-            metallic = lerp(metallic, max(metallic, mapMetal), mapMix);
+            metallic = lerp(metallic, mapMetal, mapMix);
         #endif
     }
 
@@ -57,11 +68,15 @@ void naApplyIBLReflection(inout lilFragData fd, float giActive, float3 giL0, flo
     float3 V = naSafeNormalize(fd.V, float3(0.0, 0.0, 1.0));
     float3 R = reflect(-V, N);
 
-    // 1. Primary: Unity BRP Reflection Probe / Skybox cubemap (with Box Projection & HDR decode)
+    // 1. Primary: Unity BRP Reflection Probe / Skybox cubemap (single primary probe unity_SpecCube0 -> zero unity_SpecCube1 slot leak!)
     float3 envCol = float3(0.0, 0.0, 0.0);
     if (unity_SpecCube0_HDR.x > 1e-5)
     {
-        float3 probeEnv = lilGetEnvReflection(V, N, rough, fd.positionWS);
+        #if defined(LIL_GET_ENVIRONMENT_REFLECTION)
+            float3 probeEnv = naGetEnvReflectionSingleProbe(V, N, rough, fd.positionWS);
+        #else
+            float3 probeEnv = lilGetEnvReflection(V, N, rough, fd.positionWS);
+        #endif
         if (naIsFinite3(probeEnv)) envCol = max(probeEnv, 0.0);
     }
 

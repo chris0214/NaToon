@@ -31,9 +31,7 @@ void naApplyStockingsAlbedo(inout lilFragData fd)
     if (naIsFinite3(targetAlbedo))
     {
         fd.albedo = lerp(fd.albedo, targetAlbedo, blend);
-        #if !defined(UNITY_PASS_FORWARDADD)
-            fd.col.rgb = fd.albedo;
-        #endif
+        fd.col.rgb = fd.albedo;
     }
 }
 

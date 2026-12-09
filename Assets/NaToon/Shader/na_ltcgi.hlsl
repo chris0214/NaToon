@@ -77,14 +77,14 @@ void naApplyLTCGI(inout lilFragData fd, float unlitKeep)
     float ltcMapMix = saturate(_NaLTCGIUseMaps);
     if (ltcMapMix > 0.001)
     {
-        #if defined(LIL_FEATURE_SmoothnessTex)
+        #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_SmoothnessTex)
             float mapSmooth = saturate(LIL_SAMPLE_2D_ST(_SmoothnessTex, sampler_MainTex, fd.uvMain).r);
             float effSmooth = saturate(mapSmooth * saturate(_Smoothness));
             float mapRough = clamp(lerp(0.98, rough, effSmooth), 0.04, 0.98);
             rough = lerp(rough, mapRough, ltcMapMix);
             specMapMask = lerp(1.0, lerp(0.06, 1.0, effSmooth), ltcMapMix);
         #endif
-        #if defined(LIL_FEATURE_MetallicGlossMap)
+        #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_MetallicGlossMap)
             float mapMetal = saturate(LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r) * saturate(_Metallic);
             metalHint = lerp(metalHint, mapMetal, ltcMapMix);
         #endif

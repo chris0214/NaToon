@@ -3,14 +3,14 @@
 //   - Automatically derives saturated, darkened line-art color from underlying albedo (no harsh black-wire outlines!)
 //   - Responds to real world-space main light direction (lit side warms & lifts; shadow side deepens for crisp silhouette)
 //   - Punctual Multi-Light Outline Illumination (ForwardBase 4VL + ForwardAdd):
-//       * Cleanly outputs 0 when Multi-Light Add is ON and _NaOutlineMultiLight == 0 (or Colored Outline is OFF) -> zero 360° additive wash!
+//       * Cleanly outputs 0 when Multi-Light Add is ON and _NaOutlineMultiLight == 0 (or _OutlineEnableLighting == 0) -> zero 360° additive wash!
 //       * Synchronizes with Translucent Distance-Through mode (_NaAddLightMode = 1 -> zero cast shadows on outline!) & _NaAddLightFalloff!
 //       * Premultiplied-alpha safe on Transparent outlines!
 //------------------------------------------------------------------------------------------------------------------------------
 #ifndef NATOON_COLORED_OUTLINE_INCLUDED
 #define NATOON_COLORED_OUTLINE_INCLUDED
 
-#if defined(LIL_OUTLINE)
+#if defined(LIL_BRP) && defined(LIL_OUTLINE) && (defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_PASS_FORWARDADD))
 
 float3 naPurifyOutlineColor(float3 col, float satBoost, float darken)
 {
@@ -191,10 +191,11 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
         return;
     }
 
-    // When NaToon Multi-Light is ON (_OutlineBlendOpFA = Add), explicitly zero out ForwardAdd outline
-    // whenever Colored Outline is disabled, _OutlineEnableLighting == 0 (unlit outline), OR _NaOutlineMultiLight == 0!
+    // When NaToon Multi-Light is ON (_OutlineBlendOpFA = Add), zero out ForwardAdd outline only when
+    // outline lighting is disabled (_OutlineEnableLighting == 0) or _NaOutlineMultiLight == 0;
+    // keep directional local-light illumination working even when _NaUseColoredOutline == 0 (default outline)!
     float olEnableLight = saturate(_OutlineEnableLighting);
-    if (_NaUseColoredOutline < 0.5 || _NaOutlineMultiLight <= 0.001 || olEnableLight <= 0.001)
+    if (_NaOutlineMultiLight <= 0.001 || olEnableLight <= 0.001)
     {
         fd.col.rgb = float3(0.0, 0.0, 0.0);
         return;
@@ -219,7 +220,7 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
     lightIn = lerp(lightIn, lilGray(lightIn), saturate(_MonochromeLighting));
     lightIn = lerp(lightIn, 0.0, saturate(_AsUnlit));
 
-    float3 outlineBaseTint = saturate(fd.albedo + 0.42);
+    float3 outlineBaseTint = (_NaUseColoredOutline >= 0.5) ? saturate(fd.albedo + 0.42) : saturate(fd.albedo + 0.18);
     float3 rawGlow = lightIn * outlineBaseTint * (litSideMask * max(_NaOutlineMultiLight, 0.0) * max(_NaAddLightStrength, 0.0) * 0.85);
     float3 safeGlow = naOutlineSoftACES(rawGlow) * naGetTransparentAlphaMask(fd.col.a);
 
@@ -236,6 +237,10 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
 void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten, float addShadowAtten) {}
 #endif
 
-#endif // LIL_OUTLINE
+#else
+void naApplyColoredOutline(inout lilFragData fd) {}
+void naApplyOutlineVertexLightsForwardBase(inout lilFragData fd, float hasVertexLights) {}
+void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten, float addShadowAtten) {}
+#endif // LIL_BRP && LIL_OUTLINE && Forward
 
 #endif // NATOON_COLORED_OUTLINE_INCLUDED

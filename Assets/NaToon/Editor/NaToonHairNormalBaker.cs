@@ -33,6 +33,7 @@ namespace lilToon
         private Transform _proxyTransform;
         private bool _showSceneGizmo = true;
         private string _lastStatusMessage = "";
+        private bool _lastStatusIsError = false;
 
         [MenuItem("NaToon/头发法线烘焙 (UV7)", false, 20)]
         public static void OpenWindow()
@@ -58,14 +59,28 @@ namespace lilToon
         {
             if (Selection.activeGameObject != null)
             {
-                var r = Selection.activeGameObject.GetComponentInChildren<Renderer>(true);
-                if (r != null) _targetRenderer = r;
+                // Prioritize an actual Hair renderer under the selected object (so selecting an Avatar root never grabs Body/Cloth!)
+                foreach (var child in Selection.activeGameObject.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (NaToonStylePresets.IsHairRenderer(child))
+                    {
+                        _targetRenderer = child;
+                        return;
+                    }
+                }
+                // Only fall back to a Renderer directly on the explicitly selected GameObject
+                var direct = Selection.activeGameObject.GetComponent<Renderer>();
+                if (direct != null)
+                {
+                    _targetRenderer = direct;
+                    return;
+                }
             }
             if (_targetRenderer == null)
             {
                 foreach (var smr in FindObjectsOfType<SkinnedMeshRenderer>(true))
                 {
-                    if (smr.name.ToLowerInvariant().Contains("hair"))
+                    if (NaToonStylePresets.IsHairRenderer(smr) || smr.name.ToLowerInvariant().Contains("hair"))
                     {
                         _targetRenderer = smr;
                         break;
@@ -135,6 +150,7 @@ namespace lilToon
                     _proxyTransform,
                     out msg);
                 _lastStatusMessage = msg;
+                _lastStatusIsError = (baked == null);
                 if (baked != null)
                 {
                     ApplyBakedModeToHairMaterials(_targetRenderer, fallbackAllIfNoHairRole: true);
@@ -146,7 +162,7 @@ namespace lilToon
             if (!string.IsNullOrEmpty(_lastStatusMessage))
             {
                 EditorGUILayout.Space(4);
-                NaToonEditorUI.DrawCallout(_lastStatusMessage, NaCalloutKind.Success);
+                NaToonEditorUI.DrawCallout(_lastStatusMessage, _lastStatusIsError ? NaCalloutKind.Warning : NaCalloutKind.Success);
             }
             NaToonEditorUI.EndCard();
         }
@@ -160,9 +176,9 @@ namespace lilToon
             if (TryComputePreviewSphereWS(_targetRenderer, _sourceMode, _centerOffsetOS, out centerWS, out radius))
             {
                 Handles.color = new Color(0.25f, 0.90f, 1.0f, 0.75f);
-                Handles.DrawWireDisc(centerWS, Vector3.up, radius);
-                Handles.DrawWireDisc(centerWS, Vector3.right, radius * _ellipsoidScale.y);
-                Handles.DrawWireDisc(centerWS, Vector3.forward, radius * _ellipsoidScale.y);
+                Handles.DrawWireDisc(centerWS, Vector3.up, radius * Mathf.Max(_ellipsoidScale.x, _ellipsoidScale.z));
+                Handles.DrawWireDisc(centerWS, Vector3.right, radius * Mathf.Max(_ellipsoidScale.y, _ellipsoidScale.z));
+                Handles.DrawWireDisc(centerWS, Vector3.forward, radius * Mathf.Max(_ellipsoidScale.x, _ellipsoidScale.y));
                 Handles.color = Color.yellow;
                 Handles.SphereHandleCap(0, centerWS, Quaternion.identity, 0.018f, EventType.Repaint);
             }
@@ -182,8 +198,16 @@ namespace lilToon
         public static bool HasBakedUV7SphericalNormals(Mesh mesh)
         {
             if (mesh == null) return false;
+            if (Application.isPlaying && !mesh.isReadable) return false;
             var uv7 = new List<Vector2>();
-            mesh.GetUVs(TargetUVChannel, uv7);
+            try
+            {
+                mesh.GetUVs(TargetUVChannel, uv7);
+            }
+            catch (UnityException)
+            {
+                return false;
+            }
             if (uv7.Count == 0 || uv7.Count != mesh.vertexCount) return false;
             int validCount = 0;
             int step = Mathf.Max(1, uv7.Count / 64);
@@ -223,9 +247,22 @@ namespace lilToon
                 statusMessage = "目标 Renderer 上没有 Mesh。";
                 return null;
             }
+            if (Application.isPlaying && !srcMesh.isReadable)
+            {
+                statusMessage = $"当前处于 Play Mode 且网格「{srcMesh.name}」未开启 Read/Write，请退出运行模式或勾选 FBX Read/Write 后再烘焙。";
+                return null;
+            }
+            if (sourceMode == NaHairBakeSourceMode.ProxyMeshTransfer && proxyMesh != null && Application.isPlaying && !proxyMesh.isReadable)
+            {
+                statusMessage = $"代理网格「{proxyMesh.name}」在 Play Mode 下不可读，请退出运行模式或勾选 Read/Write 后再烘焙。";
+                return null;
+            }
 
             // Clone non-destructively (keeps BlendShapes, bone weights, bindposes, submeshes, UV0..UV6, Colors!)
             Mesh cloned = Instantiate(srcMesh);
+            bool clonedPersisted = false;
+            try
+            {
             string srcAssetPath = AssetDatabase.GetAssetPath(srcMesh);
             string normalizedSrcPath = !string.IsNullOrEmpty(srcAssetPath) ? srcAssetPath.Replace('\\', '/') : "";
             bool isRebakingExistingAsset = normalizedSrcPath.StartsWith(BakedMeshFolder + "/", System.StringComparison.OrdinalIgnoreCase)
@@ -304,7 +341,7 @@ namespace lilToon
             Vector3[] proxyNormalsLocal = null;
             if (sourceMode == NaHairBakeSourceMode.ProxyMeshTransfer && proxyMesh != null)
             {
-                PrepareProxyInTargetSpace(renderer, proxyMesh, proxyTransform, out proxyVertsLocal, out proxyNormalsLocal);
+                PrepareProxyInTargetSpace(renderer, srcMesh, proxyMesh, proxyTransform, out proxyVertsLocal, out proxyNormalsLocal);
             }
 
             Vector3 invEllipsoid = new Vector3(
@@ -314,48 +351,66 @@ namespace lilToon
 
             var uv7 = new List<Vector2>(verts.Length);
             float origBlend = Mathf.Clamp01(blendWithOriginal);
+            ProxySpatialGrid proxyGrid = (sourceMode == NaHairBakeSourceMode.ProxyMeshTransfer && proxyVertsLocal != null && proxyVertsLocal.Length > 0)
+                ? new ProxySpatialGrid(proxyVertsLocal)
+                : null;
+            bool showProgress = proxyGrid != null && verts.Length > 2048;
 
-            for (int i = 0; i < verts.Length; i++)
+            try
             {
-                Vector3 N = normals[i].sqrMagnitude > 1e-8f ? normals[i].normalized : Vector3.up;
-                Vector4 rawTan = tangents[i];
-                Vector3 T = new Vector3(rawTan.x, rawTan.y, rawTan.z);
-                // Gram-Schmidt orthonormalize T against N (matches GPU TBN!)
-                T = T - N * Vector3.Dot(T, N);
-                if (T.sqrMagnitude < 1e-8f)
+                for (int i = 0; i < verts.Length; i++)
                 {
-                    Vector3 up = Mathf.Abs(N.y) < 0.9f ? Vector3.up : Vector3.right;
-                    T = Vector3.Cross(up, N);
+                    if (showProgress && (i & 1023) == 0 &&
+                        EditorUtility.DisplayCancelableProgressBar("NaToon UV7 法线传递", $"正在传递顶点法线 ({i}/{verts.Length})...", (float)i / verts.Length))
+                    {
+                        if (!clonedPersisted && cloned != null) DestroyImmediate(cloned);
+                        statusMessage = "已取消法线烘焙。";
+                        return null;
+                    }
+                    Vector3 N = normals[i].sqrMagnitude > 1e-8f ? normals[i].normalized : Vector3.up;
+                    Vector4 rawTan = (tangents != null && i < tangents.Length) ? tangents[i] : new Vector4(1f, 0f, 0f, 1f);
+                    Vector3 T = new Vector3(rawTan.x, rawTan.y, rawTan.z);
+                    // Gram-Schmidt orthonormalize T against N (matches GPU TBN!)
+                    T = T - N * Vector3.Dot(T, N);
+                    if (T.sqrMagnitude < 1e-8f)
+                    {
+                        Vector3 up = Mathf.Abs(N.y) < 0.9f ? Vector3.up : Vector3.right;
+                        T = Vector3.Cross(up, N);
+                    }
+                    T.Normalize();
+                    float tanSign = (rawTan.w < 0f) ? -1f : 1f;
+                    // Matches lil_common_functions.hlsl:258 -> cross(N, T) * tangent.w!
+                    Vector3 B = Vector3.Cross(N, T) * tanSign;
+
+                    Vector3 targetSmoothN;
+                    if (proxyGrid != null)
+                    {
+                        targetSmoothN = proxyGrid.FindNearestNormal(verts[i], proxyVertsLocal, proxyNormalsLocal, N);
+                    }
+                    else
+                    {
+                        Vector3 delta = verts[i] - centerMeshSpace;
+                        delta = Vector3.Scale(delta, invEllipsoid);
+                        targetSmoothN = delta.sqrMagnitude > 1e-8f ? delta.normalized : N;
+                    }
+
+                    Vector3 finalN = Vector3.Lerp(targetSmoothN, N, origBlend);
+                    finalN = finalN.sqrMagnitude > 1e-8f ? finalN.normalized : N;
+
+                    // Project into Bind-Pose Tangent Space so SkinnedMeshRenderer animation rotates it accurately!
+                    Vector3 nTS = new Vector3(
+                        Vector3.Dot(finalN, T),
+                        Vector3.Dot(finalN, B),
+                        Vector3.Dot(finalN, N));
+                    if (nTS.sqrMagnitude > 1e-8f) nTS.Normalize();
+                    else nTS = Vector3.forward;
+
+                    uv7.Add(OctEncodeWithSentinel(nTS));
                 }
-                T.Normalize();
-                float tanSign = (rawTan.w < 0f) ? -1f : 1f;
-                // Matches lil_common_functions.hlsl:258 -> cross(N, T) * tangent.w!
-                Vector3 B = Vector3.Cross(N, T) * tanSign;
-
-                Vector3 targetSmoothN;
-                if (sourceMode == NaHairBakeSourceMode.ProxyMeshTransfer && proxyVertsLocal != null && proxyVertsLocal.Length > 0)
-                {
-                    targetSmoothN = FindNearestProxyNormal(verts[i], proxyVertsLocal, proxyNormalsLocal, N);
-                }
-                else
-                {
-                    Vector3 delta = verts[i] - centerMeshSpace;
-                    delta = Vector3.Scale(delta, invEllipsoid);
-                    targetSmoothN = delta.sqrMagnitude > 1e-8f ? delta.normalized : N;
-                }
-
-                Vector3 finalN = Vector3.Lerp(targetSmoothN, N, origBlend);
-                finalN = finalN.sqrMagnitude > 1e-8f ? finalN.normalized : N;
-
-                // Project into Bind-Pose Tangent Space so SkinnedMeshRenderer animation rotates it accurately!
-                Vector3 nTS = new Vector3(
-                    Vector3.Dot(finalN, T),
-                    Vector3.Dot(finalN, B),
-                    Vector3.Dot(finalN, N));
-                if (nTS.sqrMagnitude > 1e-8f) nTS.Normalize();
-                else nTS = Vector3.forward;
-
-                uv7.Add(OctEncodeWithSentinel(nTS));
+            }
+            finally
+            {
+                if (showProgress) EditorUtility.ClearProgressBar();
             }
 
             cloned.SetUVs(TargetUVChannel, uv7);
@@ -366,6 +421,7 @@ namespace lilToon
             Mesh finalAsset;
             if (existing != null)
             {
+                Undo.RecordObject(existing, "Overwrite NaToon Baked UV7 Hair Mesh");
                 EditorUtility.CopySerialized(cloned, existing);
                 DestroyImmediate(cloned);
                 EditorUtility.SetDirty(existing);
@@ -374,6 +430,7 @@ namespace lilToon
             else
             {
                 AssetDatabase.CreateAsset(cloned, assetPath);
+                clonedPersisted = true;
                 finalAsset = cloned;
             }
             AssetDatabase.SaveAssets();
@@ -398,6 +455,14 @@ namespace lilToon
 
             statusMessage = $"烘焙成功！已写入 {verts.Length} 个顶点的切线空间球形法线到 UV7，资产保存至：{assetPath}";
             return finalAsset;
+            }
+            catch (System.Exception ex)
+            {
+                if (!clonedPersisted && cloned != null) DestroyImmediate(cloned);
+                statusMessage = $"烘焙失败：{ex.Message}";
+                Debug.LogError("[NaToon-HairBaker] " + ex);
+                return null;
+            }
         }
 
         public static int ApplyBakedModeToHairMaterials(Renderer renderer, bool fallbackAllIfNoHairRole = false)
@@ -471,29 +536,72 @@ namespace lilToon
                     Transform headBone = anim.GetBoneTransform(HumanBodyBones.Head);
                     if (headBone != null)
                     {
-                        // Convert Head bone world position (+ slight cranium lift + head-local offset) into mesh bind-pose space
-                        Vector3 headCraniumWS = headBone.position + headBone.up * 0.06f + headBone.TransformVector(offset);
-                        if (renderer is SkinnedMeshRenderer smr && smr.bones != null && mesh.bindposes != null)
+                        // Convert Head bone world position (+ slight cranium lift + rotation-only meter offset) into mesh bind-pose space
+                        Vector3 headCraniumWS = headBone.position + headBone.up * 0.06f + headBone.TransformDirection(offset);
+                        if (TryGetWorldToBindPoseMeshMatrix(renderer, mesh, headBone, out Matrix4x4 worldToMesh))
                         {
-                            for (int b = 0; b < smr.bones.Length && b < mesh.bindposes.Length; b++)
-                            {
-                                if (smr.bones[b] == headBone)
-                                {
-                                    // bindpose maps mesh-space -> bone-local space; its inverse maps bone-local -> mesh-space!
-                                    Matrix4x4 boneToMesh = mesh.bindposes[b].inverse;
-                                    Vector3 localCranium = headBone.InverseTransformPoint(headCraniumWS);
-                                    return boneToMesh.MultiplyPoint3x4(localCranium);
-                                }
-                            }
+                            return worldToMesh.MultiplyPoint3x4(headCraniumWS);
                         }
                         return renderer.transform.InverseTransformPoint(headCraniumWS);
                     }
                 }
             }
 
-            // Bounds fallback (works on both SkinnedMeshRenderer and static MeshFilter)
+            // Bounds fallback: convert meter-space offset into bind-pose/mesh local space so scaled FBXs (0.01/100) match Scene gizmo 1:1!
             Bounds bnd = mesh.bounds;
-            return bnd.center + offset;
+            Vector3 worldOffset = renderer != null ? renderer.transform.TransformDirection(offset) : offset;
+            Vector3 meshOffset = offset;
+            if (renderer != null)
+            {
+                if (TryGetWorldToBindPoseMeshMatrix(renderer, mesh, null, out Matrix4x4 worldToMesh))
+                    meshOffset = worldToMesh.MultiplyVector(worldOffset);
+                else
+                    meshOffset = renderer.transform.InverseTransformVector(worldOffset);
+            }
+            return bnd.center + meshOffset;
+        }
+
+        private static bool TryGetWorldToBindPoseMeshMatrix(Renderer renderer, Mesh mesh, Transform preferredBone, out Matrix4x4 worldToMesh)
+        {
+            worldToMesh = Matrix4x4.identity;
+            if (!(renderer is SkinnedMeshRenderer smr) || smr.bones == null || mesh == null || mesh.bindposes == null)
+                return false;
+
+            int count = Mathf.Min(smr.bones.Length, mesh.bindposes.Length);
+            if (count <= 0) return false;
+
+            int bestIdx = -1;
+            int childOfPreferredIdx = -1;
+            int rootBoneIdx = -1;
+            int firstValidIdx = -1;
+            for (int b = 0; b < count; b++)
+            {
+                Transform bone = smr.bones[b];
+                if (bone == null) continue;
+                if (Mathf.Abs(mesh.bindposes[b].determinant) <= 1e-10f) continue;
+
+                if (firstValidIdx < 0) firstValidIdx = b;
+                if (preferredBone != null && bone == preferredBone)
+                {
+                    bestIdx = b;
+                    break;
+                }
+                if (smr.rootBone != null && bone == smr.rootBone && rootBoneIdx < 0)
+                {
+                    rootBoneIdx = b;
+                }
+                if (preferredBone != null && childOfPreferredIdx < 0 && bone.IsChildOf(preferredBone))
+                {
+                    childOfPreferredIdx = b;
+                }
+            }
+
+            int chosen = bestIdx >= 0 ? bestIdx : (childOfPreferredIdx >= 0 ? childOfPreferredIdx : (rootBoneIdx >= 0 ? rootBoneIdx : firstValidIdx));
+            if (chosen < 0) return false;
+
+            // bindpose maps bind-pose mesh-space -> bone-local space; its inverse maps bone-local -> bind-pose mesh-space!
+            worldToMesh = mesh.bindposes[chosen].inverse * smr.bones[chosen].worldToLocalMatrix;
+            return true;
         }
 
         private static bool TryComputePreviewSphereWS(Renderer renderer, NaHairBakeSourceMode mode, Vector3 offset, out Vector3 centerWS, out float radius)
@@ -509,19 +617,20 @@ namespace lilToon
                     Transform headBone = anim.GetBoneTransform(HumanBodyBones.Head);
                     if (headBone != null)
                     {
-                        centerWS = headBone.position + headBone.up * 0.06f + headBone.TransformVector(offset);
+                        centerWS = headBone.position + headBone.up * 0.06f + headBone.TransformDirection(offset);
                         radius = 0.14f;
                         return true;
                     }
                 }
             }
 
-            centerWS = renderer.bounds.center + renderer.transform.TransformVector(offset);
+            centerWS = renderer.bounds.center + renderer.transform.TransformDirection(offset);
             return true;
         }
 
         private static void PrepareProxyInTargetSpace(
             Renderer targetRenderer,
+            Mesh targetMesh,
             Mesh proxyMesh,
             Transform proxyTransform,
             out Vector3[] proxyVertsLocal,
@@ -545,7 +654,14 @@ namespace lilToon
             Matrix4x4 normalXform = Matrix4x4.identity;
             if (proxyTransform != null && targetRenderer != null)
             {
-                xform = targetRenderer.transform.worldToLocalMatrix * proxyTransform.localToWorldMatrix;
+                Transform headBone = null;
+                Animator anim = targetRenderer.GetComponentInParent<Animator>();
+                if (anim != null && anim.isHuman) headBone = anim.GetBoneTransform(HumanBodyBones.Head);
+
+                Matrix4x4 worldToTargetMesh = TryGetWorldToBindPoseMeshMatrix(targetRenderer, targetMesh, headBone, out Matrix4x4 bindWorldToMesh)
+                    ? bindWorldToMesh
+                    : targetRenderer.transform.worldToLocalMatrix;
+                xform = worldToTargetMesh * proxyTransform.localToWorldMatrix;
                 // Surface normals transform by inverse-transpose of the linear transform (handles non-uniform scaling accurately!)
                 normalXform = Mathf.Abs(xform.determinant) > 1e-8f ? xform.inverse.transpose : xform;
             }
@@ -558,20 +674,95 @@ namespace lilToon
             }
         }
 
-        private static Vector3 FindNearestProxyNormal(Vector3 pos, Vector3[] proxyVerts, Vector3[] proxyNorms, Vector3 fallback)
+        private sealed class ProxySpatialGrid
         {
-            float bestDistSq = float.MaxValue;
-            int bestIdx = -1;
-            for (int i = 0; i < proxyVerts.Length; i++)
+            private readonly Dictionary<long, List<int>> _cells = new Dictionary<long, List<int>>();
+            private readonly float _cellSize;
+            private readonly float _invCellSize;
+
+            public ProxySpatialGrid(Vector3[] verts)
             {
-                float dSq = (proxyVerts[i] - pos).sqrMagnitude;
-                if (dSq < bestDistSq)
+                Vector3 min = verts[0], max = verts[0];
+                for (int i = 1; i < verts.Length; i++)
                 {
-                    bestDistSq = dSq;
-                    bestIdx = i;
+                    min = Vector3.Min(min, verts[i]);
+                    max = Vector3.Max(max, verts[i]);
+                }
+                Vector3 size = max - min;
+                float maxExtent = Mathf.Max(size.x, Mathf.Max(size.y, size.z));
+                float targetDivs = Mathf.Clamp(Mathf.Pow(verts.Length, 1f / 3f), 4f, 48f);
+                _cellSize = Mathf.Max(maxExtent / targetDivs, 1e-4f);
+                _invCellSize = 1f / _cellSize;
+
+                for (int i = 0; i < verts.Length; i++)
+                {
+                    long key = PackCell(verts[i]);
+                    if (!_cells.TryGetValue(key, out List<int> list))
+                    {
+                        list = new List<int>(4);
+                        _cells[key] = list;
+                    }
+                    list.Add(i);
                 }
             }
-            return bestIdx >= 0 ? proxyNorms[bestIdx] : fallback;
+
+            private long PackCell(Vector3 p) => PackKey(
+                Mathf.FloorToInt(p.x * _invCellSize),
+                Mathf.FloorToInt(p.y * _invCellSize),
+                Mathf.FloorToInt(p.z * _invCellSize));
+
+            private static long PackKey(int x, int y, int z)
+            {
+                return (((long)(x & 0x1FFFFF)) << 42) | (((long)(y & 0x1FFFFF)) << 21) | ((long)(z & 0x1FFFFF));
+            }
+
+            public Vector3 FindNearestNormal(Vector3 pos, Vector3[] proxyVerts, Vector3[] proxyNorms, Vector3 fallback)
+            {
+                int cx = Mathf.FloorToInt(pos.x * _invCellSize);
+                int cy = Mathf.FloorToInt(pos.y * _invCellSize);
+                int cz = Mathf.FloorToInt(pos.z * _invCellSize);
+
+                float bestDistSq = float.MaxValue;
+                int bestIdx = -1;
+                for (int radius = 0; radius <= 3; radius++)
+                {
+                    for (int dx = -radius; dx <= radius; dx++)
+                    for (int dy = -radius; dy <= radius; dy++)
+                    for (int dz = -radius; dz <= radius; dz++)
+                    {
+                        if (radius > 0 && Mathf.Abs(dx) < radius && Mathf.Abs(dy) < radius && Mathf.Abs(dz) < radius) continue;
+                        if (!_cells.TryGetValue(PackKey(cx + dx, cy + dy, cz + dz), out List<int> list)) continue;
+                        for (int j = 0; j < list.Count; j++)
+                        {
+                            int idx = list[j];
+                            float dSq = (proxyVerts[idx] - pos).sqrMagnitude;
+                            if (dSq < bestDistSq)
+                            {
+                                bestDistSq = dSq;
+                                bestIdx = idx;
+                            }
+                        }
+                    }
+                    // Any unvisited shell beyond `radius` is strictly >= radius * _cellSize from the current cell
+                    float safeBound = radius * _cellSize;
+                    if (bestIdx >= 0 && radius > 0 && bestDistSq <= safeBound * safeBound)
+                    {
+                        return proxyNorms[bestIdx];
+                    }
+                }
+
+                // Distant vertex fallback beyond 3-cell shell
+                for (int i = 0; i < proxyVerts.Length; i++)
+                {
+                    float dSq = (proxyVerts[i] - pos).sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestIdx = i;
+                    }
+                }
+                return bestIdx >= 0 ? proxyNorms[bestIdx] : fallback;
+            }
         }
 
         private static void EnsureFolder(string folderPath)

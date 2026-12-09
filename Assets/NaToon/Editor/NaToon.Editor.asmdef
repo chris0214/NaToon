@@ -2,8 +2,7 @@
     "name": "NaToon.Editor",
     "rootNamespace": "lilToon",
     "references": [
-        "lilToon.Editor",
-        "NaToon.WorldGI"
+        "lilToon.Editor"
     ],
     "includePlatforms": [
         "Editor"

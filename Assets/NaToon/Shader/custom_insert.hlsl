@@ -9,7 +9,7 @@
 //   5. Light-Responsive Colored Dynamic Outline + Punctual Multi-Light Outline Illumination (ForwardBase 4VL + ForwardAdd)
 //   6. Stockings / Sheer Silk View-Denier & Fabric Sheen + Dual-Color Metal MatCap + Hair Kajiya-Kay + Custom GGX Specular
 //   7. Screen-Space Equal-Width Depth Rim Light + World-Space Pitch-Clamped Stencil Hair Cast Shadow
-//   8. Optional Per-Character GT Tonemapping (BEFORE_BLEND_EMISSION — preserves HDR Emission Bloom!)
+//   8. Optional Per-Character GT Tonemapping (BEFORE_EMISSION_1ST — preserves 1st/2nd HDR Emission Bloom!)
 //------------------------------------------------------------------------------------------------------------------------------
 
 //------------------------------------------------------------------------------------------------------------------------------
@@ -42,14 +42,6 @@
     #endif
 #endif
 #if defined(LIL_BRP) && defined(LIL_GET_ENVIRONMENT_REFLECTION)
-    float3 naGetEnvReflectionSingleProbe(float3 viewDirection, float3 normalDirection, float perceptualRoughness, float3 positionWS)
-    {
-        Unity_GlossyEnvironmentData glossIn = lilSetupGlossyEnvironmentData(viewDirection, normalDirection, perceptualRoughness);
-        #if defined(UNITY_SPECCUBE_BOX_PROJECTION)
-            glossIn.reflUVW = BoxProjectedCubemapDirection(glossIn.reflUVW, positionWS, unity_SpecCube0_ProbePosition, unity_SpecCube0_BoxMin, unity_SpecCube0_BoxMax);
-        #endif
-        return Unity_GlossyEnvironment(UNITY_PASS_TEXCUBE(unity_SpecCube0), unity_SpecCube0_HDR, glossIn);
-    }
     #undef LIL_GET_ENVIRONMENT_REFLECTION
     #define LIL_GET_ENVIRONMENT_REFLECTION(viewDirection,normalDirection,perceptualRoughness,positionWS) \
         ((IsEmpty(unity_SpecCube0) || unity_SpecCube0_HDR.x == 0 || _ReflectionCubeOverride) ? \
@@ -68,7 +60,7 @@
                 alphaVal = alphaVal >= ((naDitherLevel + 1.0) / (naDitherMax + 2.0)); \
             }
 
-        #if defined(LIL_FEATURE_DISTANCE_FADE) && defined(LIL_PASS_SHADOWCASTER_INCLUDED)
+        #if defined(LIL_FEATURE_DISTANCE_FADE) && defined(LIL_PASS_SHADOWCASTER)
             #define OVERRIDE_DITHER \
                 if (_UseDither == 1) \
                 { \
@@ -295,7 +287,13 @@
             #endif
             #define NA_APPLY_OUTLINE_COLOR_SHADOW \
                 { \
-                    float naOlNdotL = dot(normalize(lilTransformDirWStoVSCenter(fd.N).xy), normalize(lilTransformDirWStoVSCenter(fd.L).xy)) * 0.5 + 0.5; \
+                    float2 naOlNvs = lilTransformDirWStoVSCenter(fd.N).xy; \
+                    float2 naOlLvs = lilTransformDirWStoVSCenter(fd.L).xy; \
+                    float naOlNvsLen = dot(naOlNvs, naOlNvs); \
+                    float naOlLvsLen = dot(naOlLvs, naOlLvs); \
+                    naOlNvs = (naOlNvsLen > 1e-8) ? (naOlNvs * rsqrt(naOlNvsLen)) : float2(0.0, 1.0); \
+                    naOlLvs = (naOlLvsLen > 1e-8) ? (naOlLvs * rsqrt(naOlLvsLen)) : float2(0.0, 1.0); \
+                    float naOlNdotL = dot(naOlNvs, naOlLvs) * 0.5 + 0.5; \
                     float3 naOlLitColor = _OutlineLitApplyTex ? fd.col.rgb * _OutlineLitColor.rgb : _OutlineLitColor.rgb; \
                     float naOlLitFactor = saturate(naOlNdotL * _OutlineLitScale + _OutlineLitOffset) * _OutlineLitColor.a; \
                     if (_OutlineLitShadowReceive && _OutlineEnableLighting > 0.001 && !NA_OL_CUSTOM_OWNS) naOlLitFactor *= lerp(1.0, fd.attenuation, saturate(_OutlineEnableLighting)); \
@@ -315,7 +313,7 @@
             NA_APPLY_OUTLINE_COLOR_SHADOW \
             naApplyColoredOutline(fd); \
             if (_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && _NaUseColoredOutline > 0.5) { fd.addLightColor = float3(0.0, 0.0, 0.0); }
-        #define BEFORE_FOG \
+        #define BEFORE_DISTANCE_FADE \
             naApplyOutlineVertexLightsForwardBase(fd, input.naHasVertexLights);
     #else
         #define OVERRIDE_OUTLINE_COLOR \
@@ -323,7 +321,7 @@
             LIL_APPLY_OUTLINE_TONECORRECTION \
             LIL_APPLY_OUTLINE_COLOR \
             naApplyColoredOutline(fd);
-        #define BEFORE_FOG \
+        #define BEFORE_DISTANCE_FADE \
             naApplyOutlineMultiLightForwardAdd(fd, naAddDistAtten, naAddShadowAtten);
     #endif
 #endif
@@ -658,12 +656,12 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
 #endif
 
 //------------------------------------------------------------------------------------------------------------------------------
-// Hook 4: Screen-Space Equal-Width Depth Rim Light & Hook 5: Per-Character GT Tonemap (BEFORE_BLEND_EMISSION preserves Bloom!)
+// Hook 4: Screen-Space Equal-Width Depth Rim Light & Hook 5: Per-Character GT Tonemap (BEFORE_EMISSION_1ST preserves HDR Emission Bloom!)
 //------------------------------------------------------------------------------------------------------------------------------
 #if !defined(LIL_PASS_FORWARDADD)
     #define BEFORE_RIMLIGHT \
         naApplySSRim(fd, naGI.active, naGI.L0, naGI.L1r, naGI.L1g, naGI.L1b, naGI.dominantDirWS, naGI.directionality, naUnlitKeep);
-    #define BEFORE_BLEND_EMISSION \
+    #define BEFORE_EMISSION_1ST \
         naApplyGTTonemap(fd);
 #endif
 

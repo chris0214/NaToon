@@ -450,6 +450,64 @@ namespace lilToon
             _NaGTSatProtect         = FindProperty("_NaGTSatProtect", props, false);
         }
 
+        public override void OnGUI(MaterialEditor materialEditor, MaterialProperty[] props)
+        {
+            var targets = materialEditor != null ? materialEditor.targets : null;
+            int count = targets != null ? targets.Length : 0;
+            Shader[] preShaders = count > 0 ? new Shader[count] : null;
+            bool[] preSyncedAdd = count > 0 ? new bool[count] : null;
+            for (int i = 0; i < count; i++)
+            {
+                if (targets[i] is Material m && m != null && m.shader != null && m.shader.name.Contains(ShaderNameRoot))
+                {
+                    preShaders[i] = m.shader;
+                    bool mlOn = m.HasProperty("_NaUseMultiLight") && m.GetFloat("_NaUseMultiLight") > 0.5f;
+                    bool faAdd = !m.HasProperty("_BlendOpFA") || m.GetFloat("_BlendOpFA") < 0.5f;
+                    bool olAdd = !m.shader.name.Contains("Outline") || !m.HasProperty("_OutlineBlendOpFA") || m.GetFloat("_OutlineBlendOpFA") < 0.5f;
+                    preSyncedAdd[i] = mlOn && faAdd && olAdd;
+                }
+            }
+
+            base.OnGUI(materialEditor, props);
+
+            for (int i = 0; i < count; i++)
+            {
+                if (preShaders[i] == null || !(targets[i] is Material m) || m == null || m.shader == null) continue;
+                bool shaderChanged = m.shader != preShaders[i];
+                if (!m.shader.name.Contains(ShaderNameRoot))
+                {
+                    if (shaderChanged)
+                    {
+                        Debug.LogWarning($"[NaToon] 材质「{m.name}」已切换为非 NaToon 着色器（{m.shader.name}）。NaToon 仅扩展 10 种基础/描边渲染模式，Fur / Gem / Refraction / Lite / Multi 等高级模式由原版 lilToon 处理。");
+                    }
+                    continue;
+                }
+
+                // Preserve NaToon Multi-Light Add blend ops whenever stock lilToon SetupMaterialWithRenderingMode / Preset resets _BlendOpFA to Max(4)
+                // (without overwriting the user's custom _VertexLightStrength, and skipping OnePassTransparent which has no ForwardAdd pass!)
+                bool mlOnNow = m.HasProperty("_NaUseMultiLight") && m.GetFloat("_NaUseMultiLight") > 0.5f;
+                if (mlOnNow && !m.shader.name.Contains("OnePassTransparent") && (preSyncedAdd[i] || shaderChanged))
+                {
+                    bool changedBlend = false;
+                    if (m.HasProperty("_BlendOpFA") && m.GetFloat("_BlendOpFA") >= 0.5f)
+                    {
+                        m.SetFloat("_BlendOpFA", 0f);
+                        if (m.HasProperty("_SrcBlendFA")) m.SetFloat("_SrcBlendFA", 1f);
+                        if (m.HasProperty("_DstBlendFA")) m.SetFloat("_DstBlendFA", 1f);
+                        changedBlend = true;
+                    }
+                    if (m.shader.name.Contains("Outline") && m.HasProperty("_OutlineBlendOpFA") && m.GetFloat("_OutlineBlendOpFA") >= 0.5f)
+                    {
+                        m.SetFloat("_OutlineBlendOpFA", 0f);
+                        if (m.HasProperty("_OutlineSrcBlendFA")) m.SetFloat("_OutlineSrcBlendFA", 1f);
+                        if (m.HasProperty("_OutlineDstBlendFA")) m.SetFloat("_OutlineDstBlendFA", 1f);
+                        changedBlend = true;
+                    }
+                    if (changedBlend) EditorUtility.SetDirty(m);
+                }
+            }
+        }
+
         protected override void ReplaceToCustomShaders()
         {
             lts     = Shader.Find(ShaderNameRoot);
@@ -473,8 +531,16 @@ namespace lilToon
             // Compact 3-line top toolbar (no outer nested foldout — flat lilToon-style sections directly below!)
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentBrand);
             EditorGUILayout.BeginHorizontal();
+            bool roleMixed = false;
+            ForEachTargetMaterial(material, m =>
+            {
+                if (m != null && NaToonStylePresets.DetectRole(m) != detectedRole) roleMixed = true;
+            });
+            bool prevRoleMixed = EditorGUI.showMixedValue;
+            EditorGUI.showMixedValue = roleMixed;
             EditorGUI.BeginChangeCheck();
             int nextRoleIdx = EditorGUILayout.Popup("NaToon 部位", (int)detectedRole, NaToonStylePresets.RoleDisplayNames);
+            EditorGUI.showMixedValue = prevRoleMixed;
             if (EditorGUI.EndChangeCheck())
             {
                 ForEachTargetMaterial(material, m => NaToonStylePresets.SetRoleOverride(m, (NaToonMaterialRole)nextRoleIdx, recordUndo: true));
@@ -531,15 +597,18 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentRamp);
             if (_NaRampMode != null)
             {
-                int mode = Mathf.Clamp((int)_NaRampMode.floatValue, 0, 2);
+                int prevMode = Mathf.Clamp((int)_NaRampMode.floatValue, 0, 2);
+                bool prevMixed = EditorGUI.showMixedValue;
+                EditorGUI.showMixedValue = _NaRampMode.hasMixedValue;
                 EditorGUI.BeginChangeCheck();
-                mode = EditorGUILayout.Popup("Shadow Ramp 模式", mode, RampModeLabels);
-                if (EditorGUI.EndChangeCheck()) _NaRampMode.floatValue = mode;
+                int nextMode = EditorGUILayout.Popup("Shadow Ramp 模式", prevMode, RampModeLabels);
+                EditorGUI.showMixedValue = prevMixed;
+                if (EditorGUI.EndChangeCheck()) _NaRampMode.floatValue = nextMode;
 
-                if (mode > 0)
+                if (prevMode > 0)
                 {
                     // Live 1:1 Procedural Ramp Preview Bar!
-                    if (mode == 1 && _NaRampShift != null && _NaRampSoftness != null && _NaRampContrast != null &&
+                    if (prevMode == 1 && _NaRampShift != null && _NaRampSoftness != null && _NaRampContrast != null &&
                         _NaRampShadowTint != null && _NaRampTermColor != null && _NaRampTermWidth != null &&
                         _NaRampTermStrength != null && _NaRampFaceProtect != null)
                     {
@@ -558,9 +627,9 @@ namespace lilToon
                         EditorGUI.DrawPreviewTexture(previewRect, s_InspectorRampPreviewTex, null, ScaleMode.StretchToFill);
                         EditorGUI.DrawRect(new Rect(previewRect.x, previewRect.y, previewRect.width, 1f), new Color(0, 0, 0, 0.45f));
                         EditorGUI.DrawRect(new Rect(previewRect.x, previewRect.yMax - 1f, previewRect.width, 1f), new Color(0, 0, 0, 0.45f));
-                        EditorGUILayout.LabelField("▲ 实时色带预览（左=暗部 / 黄标=明暗分界 / 右=亮面；上排=纯倍率 / 下排=暖肤预览）", EditorStyles.miniLabel);
+                        EditorGUILayout.LabelField("▲ 实时色带预览（左=暗部 / 黄标=明暗分界 / 右=亮面；上排=暖肤预览 / 下排=纯倍率）", EditorStyles.miniLabel);
                     }
-                    else if (mode == 2 && _NaRampTex != null)
+                    else if (prevMode == 2 && _NaRampTex != null)
                     {
                         m_MaterialEditor.TexturePropertySingleLine(new GUIContent("自定义 1D Ramp 贴图"), _NaRampTex);
                     }
@@ -572,7 +641,7 @@ namespace lilToon
                     DrawProp(_NaRampSoftness, "交界软硬 (小=硬切 / 大=柔和)");
                     DrawProp(_NaRampShadowSat, "暗部饱和度提纯 (防发灰)");
                     DrawProp(_NaRampShadowTint, "暗部冷暖色调");
-                    if (mode == 1)
+                    if (prevMode == 1)
                     {
                         DrawProp(_NaRampTermColor, "交界线色散暖边色");
                         DrawProp(_NaRampTermWidth, "交界线色散宽度");
@@ -587,8 +656,9 @@ namespace lilToon
             if (_NaRampBacklightAtmo != null)
             {
                 EditorGUILayout.Space(2);
+                bool showBacklightAtmo = _NaRampBacklightAtmo.floatValue > 0.001f;
                 DrawProp(_NaRampBacklightAtmo, "X-Toon 逆光空气透感 (逆光看时暗部清透泛光)");
-                if (_NaRampBacklightAtmo.floatValue > 0.001f)
+                if (showBacklightAtmo)
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaRampBacklightColor, "逆光暗部空气色调");
@@ -599,8 +669,7 @@ namespace lilToon
             EditorGUILayout.Space(3);
             if (_NaUseHeightGrad != null)
             {
-                DrawToggle(_NaUseHeightGrad, "开启角色上下三段视觉渐变 (顶亮底沉)");
-                if (_NaUseHeightGrad.floatValue > 0.5f)
+                if (DrawToggle(_NaUseHeightGrad, "开启角色上下三段视觉渐变 (顶亮底沉)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaHeightGradStrength, "渐变强度");
@@ -615,8 +684,7 @@ namespace lilToon
             EditorGUILayout.Space(3);
             if (_NaUseSkinRimSSS != null)
             {
-                DrawToggle(_NaUseSkinRimSSS, "开启皮肤 1-NoV 视角边缘柔透红 (无颊纹)");
-                if (_NaUseSkinRimSSS.floatValue > 0.5f)
+                if (DrawToggle(_NaUseSkinRimSSS, "开启皮肤 1-NoV 视角边缘柔透红 (无颊纹)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaSkinRimSSSColor, "透红血色色调");
@@ -636,9 +704,14 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentRamp);
             if (_NaUseColoredOutline != null)
             {
-                bool hasOutlineShader = material != null && material.shader != null && material.shader.name.Contains("Outline");
-                DrawToggle(_NaUseColoredOutline, "开启受光彩色描边 (需使用带描边渲染模式)");
-                if (_NaUseColoredOutline.floatValue > 0.5f && !hasOutlineShader)
+                bool anyMissingOutlineShader = false;
+                ForEachTargetMaterial(material, m =>
+                {
+                    if (m != null && m.shader != null && !m.shader.name.Contains("Outline"))
+                        anyMissingOutlineShader = true;
+                });
+                bool showOutline = DrawToggle(_NaUseColoredOutline, "开启受光彩色描边 (需使用带描边渲染模式)");
+                if (showOutline && anyMissingOutlineShader)
                 {
                     EditorGUILayout.HelpBox("当前材质使用的是无描边版着色器，描边滑条暂时看不到效果。点击下方按钮即可无损切到对应的带描边 Shader。", MessageType.Warning);
                     if (GUILayout.Button("一键切换为带描边 Shader (保留所有参数)"))
@@ -646,7 +719,7 @@ namespace lilToon
                         ForEachTargetMaterial(material, m => NaToonStylePresets.SwitchToOutlineShader(m, recordUndo: true));
                     }
                 }
-                if (_NaUseColoredOutline.floatValue > 0.5f)
+                if (showOutline)
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaOutlineAlbedoTint, "原图底色自动染色比例");
@@ -672,14 +745,16 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentHair);
             if (_NaUseHairSpec != null)
             {
-                DrawToggle(_NaUseHairSpec, "开启头发 Kajiya-Kay 双层天使环 (仅头发材质)");
-                if (_NaUseHairSpec.floatValue > 0.5f)
+                if (DrawToggle(_NaUseHairSpec, "开启头发 Kajiya-Kay 双层天使环 (仅头发材质)"))
                 {
                     if (_NaHairNormalSource != null)
                     {
                         int src = Mathf.Clamp((int)_NaHairNormalSource.floatValue, 0, 3);
+                        bool prevSrcMixed = EditorGUI.showMixedValue;
+                        EditorGUI.showMixedValue = _NaHairNormalSource.hasMixedValue;
                         EditorGUI.BeginChangeCheck();
                         src = EditorGUILayout.Popup("法线来源槽位", src, HairNormalSourceLabels);
+                        EditorGUI.showMixedValue = prevSrcMixed;
                         if (EditorGUI.EndChangeCheck()) _NaHairNormalSource.floatValue = src;
                     }
                     if (GUILayout.Button("打开头发球形法线烘焙工具 (写入独立 UV7 槽)"))
@@ -702,23 +777,27 @@ namespace lilToon
                     DrawProp(_NaHairSpec2Strength, "次级柔光带强度");
                     DrawProp(_NaHairSpec2Shift, "次级柔光带偏移");
                     DrawProp(_NaHairSpec2Width, "次级柔光带宽");
-                    int zMode = _NaHairZigzagMode != null ? Mathf.Clamp((int)_NaHairZigzagMode.floatValue, 0, 3) : 0;
-                    if (_NaHairUseShiftTex != null && _NaHairUseShiftTex.floatValue > 0.5f) zMode = 3;
+                    int prevZMode = _NaHairZigzagMode != null ? Mathf.Clamp((int)_NaHairZigzagMode.floatValue, 0, 3) : 0;
+                    if (_NaHairUseShiftTex != null && _NaHairUseShiftTex.floatValue > 0.5f) prevZMode = 3;
+                    bool prevZMixed = EditorGUI.showMixedValue;
+                    EditorGUI.showMixedValue = (_NaHairZigzagMode != null && _NaHairZigzagMode.hasMixedValue) ||
+                                               (_NaHairUseShiftTex != null && _NaHairUseShiftTex.hasMixedValue);
                     EditorGUI.BeginChangeCheck();
-                    zMode = EditorGUILayout.Popup("天使环形态模式", zMode, HairZigzagModeLabels);
+                    int nextZMode = EditorGUILayout.Popup("天使环形态模式", prevZMode, HairZigzagModeLabels);
+                    EditorGUI.showMixedValue = prevZMixed;
                     if (EditorGUI.EndChangeCheck())
                     {
-                        if (_NaHairZigzagMode != null) _NaHairZigzagMode.floatValue = zMode;
-                        if (_NaHairUseShiftTex != null) _NaHairUseShiftTex.floatValue = zMode == 3 ? 1f : 0f;
+                        if (_NaHairZigzagMode != null) _NaHairZigzagMode.floatValue = nextZMode;
+                        if (_NaHairUseShiftTex != null) _NaHairUseShiftTex.floatValue = nextZMode == 3 ? 1f : 0f;
                     }
-                    if (zMode == 3 && _NaHairShiftTex != null)
+                    if (prevZMode == 3 && _NaHairShiftTex != null)
                     {
                         m_MaterialEditor.TexturePropertySingleLine(new GUIContent("自定义 Shift 噪波图"), _NaHairShiftTex);
                         NaToonStylePresets.DrawShiftTexLinearWarning(_NaHairShiftTex.textureValue);
                     }
                     else
                     {
-                        DrawProp(_NaHairShiftScale, zMode <= 1 ? "发束/锯齿疏密度 (整圈)" : "UV 发束锯齿密度");
+                        DrawProp(_NaHairShiftScale, prevZMode <= 1 ? "发束/锯齿疏密度 (整圈)" : "UV 发束锯齿密度");
                     }
                     DrawProp(_NaHairShiftAmp, "发束起伏幅度 (小=丝滑 / 大=锐齿)");
                     DrawProp(_NaHairUpLight, "头顶柔光补光 (防背光死黑)");
@@ -738,8 +817,7 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentSpec);
             if (_NaUseGGXSpec != null)
             {
-                DrawToggle(_NaUseGGXSpec, "开启风格化 GGX 高光色散");
-                if (_NaUseGGXSpec.floatValue > 0.5f)
+                if (DrawToggle(_NaUseGGXSpec, "开启风格化 GGX 高光色散"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaGGXStrength, "高光总强度");
@@ -758,8 +836,7 @@ namespace lilToon
             if (_NaUseIBL != null)
             {
                 EditorGUILayout.Space(3);
-                DrawToggle(_NaUseIBL, "开启场景 IBL 环境微反射 (黑衣/皮革轮廓)");
-                if (_NaUseIBL.floatValue > 0.5f)
+                if (DrawToggle(_NaUseIBL, "开启场景 IBL 环境微反射 (黑衣/皮革轮廓)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaIBLStrength, "环境反射强度");
@@ -784,24 +861,29 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentLight);
             if (_NaUseMultiLight != null)
             {
-                bool isNoForwardAdd = material != null && material.shader != null &&
-                    material.shader.name.Contains("OnePassTransparent");
-
+                bool anyNoForwardAdd = false;
                 bool mlFlagOn = _NaUseMultiLight.floatValue > 0.5f;
                 bool mlBlendSynced = true;
-                if (!isNoForwardAdd)
+                ForEachTargetMaterial(material, m =>
                 {
-                    ForEachTargetMaterial(material, m =>
+                    if (m == null || m.shader == null) return;
+                    string sName = m.shader.name;
+                    if (sName.Contains("OnePassTransparent"))
                     {
-                        if (m == null) return;
-                        if (m.HasProperty("_BlendOpFA") && m.GetFloat("_BlendOpFA") >= 0.5f) mlBlendSynced = false;
-                        if (m.HasProperty("_OutlineBlendOpFA") && m.GetFloat("_OutlineBlendOpFA") >= 0.5f) mlBlendSynced = false;
-                    });
-                }
+                        anyNoForwardAdd = true;
+                        return;
+                    }
+                    if (!m.HasProperty("_NaUseMultiLight") || m.GetFloat("_NaUseMultiLight") <= 0.5f) return;
+                    if (m.HasProperty("_BlendOpFA") && m.GetFloat("_BlendOpFA") >= 0.5f) mlBlendSynced = false;
+                    if (sName.Contains("Outline") && m.HasProperty("_OutlineBlendOpFA") && m.GetFloat("_OutlineBlendOpFA") >= 0.5f) mlBlendSynced = false;
+                });
 
                 bool mlOn = mlFlagOn && mlBlendSynced;
+                bool prevMlMixed = EditorGUI.showMixedValue;
+                EditorGUI.showMixedValue = _NaUseMultiLight.hasMixedValue;
                 EditorGUI.BeginChangeCheck();
                 mlOn = EditorGUILayout.Toggle("开启实时点光/聚光多光源互动 (Add 柔叠加)", mlOn);
+                EditorGUI.showMixedValue = prevMlMixed;
                 if (EditorGUI.EndChangeCheck())
                 {
                     ForEachTargetMaterial(material, m => NaToonStylePresets.ApplyMultiLightBlendMode(m, mlOn, recordUndo: true));
@@ -812,11 +894,15 @@ namespace lilToon
                     EditorGUILayout.HelpBox("当前材质的 ForwardAdd 混合模式仍为原版 Max（常见于右键新建材质），多光源柔叠加尚未完全生效。点击下方按钮一键同步即可。", MessageType.Warning);
                     if (GUILayout.Button("一键同步多光源 Add 混合状态"))
                     {
-                        ForEachTargetMaterial(material, m => NaToonStylePresets.ApplyMultiLightBlendMode(m, true, recordUndo: true));
+                        ForEachTargetMaterial(material, m =>
+                        {
+                            if (m != null && m.HasProperty("_NaUseMultiLight") && m.GetFloat("_NaUseMultiLight") > 0.5f)
+                                NaToonStylePresets.ApplyMultiLightBlendMode(m, true, recordUndo: true);
+                        });
                     }
                 }
 
-                if (isNoForwardAdd)
+                if (anyNoForwardAdd)
                 {
                     EditorGUILayout.HelpBox("提示：当前为 OnePass 半透明着色器（lilToon 原生无 ForwardAdd 通道），多光源由 4 盏非重要点光源逐像素引擎与 Light Volumes GI 提供；如需完整 ForwardAdd 局部光阴影，请使用 Opaque / Cutout / Transparent / TwoPassTransparent。", MessageType.Info);
                 }
@@ -824,13 +910,13 @@ namespace lilToon
                 if (mlFlagOn)
                 {
                     EditorGUI.indentLevel++;
+                    bool isTranslucent = _NaAddLightMode != null && _NaAddLightMode.floatValue > 0.5f;
                     if (_NaAddLightMode != null)
                     {
-                        int curMode = _NaAddLightMode.floatValue > 0.5f ? 1 : 0;
-                        int nextMode = NaToonEditorUI.DrawSegmentedTabs(curMode, new[] { "实体受影模式", "无影立体通透" }, NaToonEditorUI.AccentLight, 22f);
-                        if (nextMode != curMode) _NaAddLightMode.floatValue = nextMode;
+                        int displayMode = _NaAddLightMode.hasMixedValue ? -1 : (isTranslucent ? 1 : 0);
+                        int nextMode = NaToonEditorUI.DrawSegmentedTabs(displayMode, new[] { "实体受影模式", "无影立体通透" }, NaToonEditorUI.AccentLight, 22f);
+                        if (nextMode >= 0 && nextMode != displayMode) _NaAddLightMode.floatValue = nextMode;
                     }
-                    bool isTranslucent = _NaAddLightMode != null && _NaAddLightMode.floatValue > 0.5f;
                     if (isTranslucent)
                     {
                         DrawProp(_NaAddLightThru, "逆光次表面透射光晕 (0=纯无影立体 / 0.4=清透边缘)");
@@ -841,14 +927,22 @@ namespace lilToon
                     DrawProp(_NaAddLightRimDepthMix, "边缘光风格 (0=菲涅尔 / 1=深度等宽彩边)");
                     DrawProp(_NaAddLightRimWidth, "深度等宽彩边像素宽度 (px)");
                     DrawProp(_NaAddLightFalloff, "距离衰减聚焦度 (0=默认 / 1=舞台聚光)");
-                    DrawToggle(_NaAddLightVertexPerPixel, "4 盏非重要点光源逐像素方向化 (VRChat 零开销)");
+                    bool perPxVL = DrawToggle(_NaAddLightVertexPerPixel, "4 盏非重要点光源逐像素方向化 (VRChat 零开销)");
                     if (material != null && material.HasProperty("_VertexLightStrength"))
                     {
-                        bool perPxVL = _NaAddLightVertexPerPixel != null && _NaAddLightVertexPerPixel.floatValue > 0.5f;
                         string vlLabel = perPxVL ? "4 盏非重要点光源独立强度" : "原版顶点点光源补光 (_VertexLightStrength)";
                         float curVL = material.GetFloat("_VertexLightStrength");
+                        bool vlMixed = false;
+                        ForEachTargetMaterial(material, m =>
+                        {
+                            if (m != null && m.HasProperty("_VertexLightStrength") && Mathf.Abs(m.GetFloat("_VertexLightStrength") - curVL) > 1e-5f)
+                                vlMixed = true;
+                        });
+                        bool prevVlMixed = EditorGUI.showMixedValue;
+                        EditorGUI.showMixedValue = vlMixed;
                         EditorGUI.BeginChangeCheck();
-                        float nextVL = EditorGUILayout.Slider(vlLabel, curVL, 0f, 1.5f);
+                        float nextVL = EditorGUILayout.Slider(vlLabel, curVL, 0f, 1.0f);
+                        EditorGUI.showMixedValue = prevVlMixed;
                         if (EditorGUI.EndChangeCheck())
                         {
                             ForEachTargetMaterial(material, m =>
@@ -866,8 +960,9 @@ namespace lilToon
                     {
                         DrawProp(_NaAddLightShadowStr, "局部光投射阴影强度 (点/聚光灯)");
                     }
+                    bool showAddLightSSS = _NaAddLightSSS != null && _NaAddLightSSS.floatValue > 0.001f;
                     DrawProp(_NaAddLightSSS, "局部光皮肤 SSS 散射强度");
-                    if (_NaAddLightSSS != null && _NaAddLightSSS.floatValue > 0.001f)
+                    if (showAddLightSSS)
                     {
                         DrawProp(_NaAddLightSSSColor, "局部光 SSS 散射色调");
                     }
@@ -879,8 +974,7 @@ namespace lilToon
             EditorGUILayout.Space(3);
             if (_NaUseRealtimeGI != null)
             {
-                DrawToggle(_NaUseRealtimeGI, "开启实时 GI & 普通地图烘焙探针方向解码");
-                if (_NaUseRealtimeGI.floatValue > 0.5f)
+                if (DrawToggle(_NaUseRealtimeGI, "开启实时 GI & 普通地图烘焙探针方向解码"))
                 {
                     bool giActiveNow;
                     string giInfo = NaToonStylePresets.DescribeLiveGISource(out giActiveNow);
@@ -912,8 +1006,7 @@ namespace lilToon
             if (_NaUseLTCGI != null)
             {
                 EditorGUILayout.Space(3);
-                DrawToggle(_NaUseLTCGI, "开启 LTCGI 实时屏幕 / 面光源响应 (无 LTCGI 地图零开销)");
-                if (_NaUseLTCGI.floatValue > 0.5f)
+                if (DrawToggle(_NaUseLTCGI, "开启 LTCGI 实时屏幕 / 面光源响应 (无 LTCGI 地图零开销)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaLTCGIDiffuseStr, "屏幕漫反射照亮强度");
@@ -934,8 +1027,7 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentShadow);
             if (_NaUseSSRim != null)
             {
-                DrawToggle(_NaUseSSRim, "开启屏幕空间等宽边缘光");
-                if (_NaUseSSRim.floatValue > 0.5f)
+                if (DrawToggle(_NaUseSSRim, "开启屏幕空间等宽边缘光"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaSSRimColor, "边缘光颜色与强度 (HDR)");
@@ -964,15 +1056,18 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentShadow);
             if (_NaSoftShadowMode != null)
             {
-                int mode = Mathf.Clamp((int)_NaSoftShadowMode.floatValue, 0, 2);
+                int prevMode = Mathf.Clamp((int)_NaSoftShadowMode.floatValue, 0, 2);
+                bool prevShMixed = EditorGUI.showMixedValue;
+                EditorGUI.showMixedValue = _NaSoftShadowMode.hasMixedValue;
                 EditorGUI.BeginChangeCheck();
-                mode = EditorGUILayout.Popup("软阴影档位 (平行/聚光/点光)", mode, SoftShadowModeLabels);
-                if (EditorGUI.EndChangeCheck()) _NaSoftShadowMode.floatValue = mode;
-                if (mode > 0)
+                int nextMode = EditorGUILayout.Popup("软阴影档位 (平行/聚光/点光)", prevMode, SoftShadowModeLabels);
+                EditorGUI.showMixedValue = prevShMixed;
+                if (EditorGUI.EndChangeCheck()) _NaSoftShadowMode.floatValue = nextMode;
+                if (prevMode > 0)
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaSoftShadowRadius, "软化半径 (Radius)");
-                    if (mode == 2)
+                    if (prevMode == 2)
                     {
                         DrawProp(_NaSoftShadowPenumbra, "近实远虚半影 (Penumbra)");
                         DrawProp(_NaSoftShadowBias, "遮挡深度偏移 (Bias)");
@@ -986,8 +1081,9 @@ namespace lilToon
             DrawProp(_NaCastShadowTint, "自阴影 / 投影染色色调");
             DrawProp(_NaCastShadowFaceSoft, "脸部防丑鼻影保护 (0=衣 / 1=脸)");
             DrawProp(_NaCastShadowSharpness, "投射阴影清晰度重塑 (0=写实柔影 / 1=清晰卡通影)");
+            bool showEdgeSSS = _NaCastShadowEdgeSSS != null && _NaCastShadowEdgeSSS.floatValue > 0.001f;
             DrawProp(_NaCastShadowEdgeSSS, "投射阴影边缘暖色散射红边强度");
-            if (_NaCastShadowEdgeSSS != null && _NaCastShadowEdgeSSS.floatValue > 0.001f)
+            if (showEdgeSSS)
             {
                 DrawProp(_NaCastShadowEdgeColor, "投射阴影暖色红边色调");
             }
@@ -996,8 +1092,7 @@ namespace lilToon
             EditorGUILayout.Space(3);
             if (_NaUseSSCS != null)
             {
-                DrawToggle(_NaUseSSCS, "开启屏幕空间微距接触自阴影 (SSCS)");
-                if (_NaUseSSCS.floatValue > 0.5f)
+                if (DrawToggle(_NaUseSSCS, "开启屏幕空间微距接触自阴影 (SSCS)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaSSCSStrength, "微距自阴影强度");
@@ -1045,21 +1140,17 @@ namespace lilToon
 
             if (_NaUseHairShadow != null)
             {
-                DrawToggle(_NaUseHairShadow, "开启刘海投影到脸部 (仅头发材质开启)");
-                if (_NaUseHairShadow.floatValue > 0.5f)
+                if (DrawToggle(_NaUseHairShadow, "开启刘海投影到脸部 (仅头发材质开启)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaHairShadowStencilRef, "目标脸部 Stencil Ref");
                     DrawProp(_NaHairShadowColor, "投影色调与浓度 (Alpha)");
                     if (_NaHairShadowOffset != null)
                     {
-                        Vector4 off = _NaHairShadowOffset.vectorValue;
-                        EditorGUI.BeginChangeCheck();
-                        off.z = EditorGUILayout.Slider("手动 X 轴偏移 (左 - / 右 +)", off.z, -0.04f, 0.04f);
-                        off.w = EditorGUILayout.Slider("手动 Y 轴偏移 (下 - / 上 +)", off.w, -0.04f, 0.04f);
-                        off.x = EditorGUILayout.Slider("随主光水平偏移幅度", off.x, 0.0f, 0.04f);
-                        off.y = EditorGUILayout.Slider("随主光竖直偏移幅度", off.y, 0.0f, 0.04f);
-                        if (EditorGUI.EndChangeCheck()) _NaHairShadowOffset.vectorValue = off;
+                        DrawVector4ComponentSlider(material, "_NaHairShadowOffset", 2, "手动 X 轴偏移 (左 - / 右 +)", -0.04f, 0.04f);
+                        DrawVector4ComponentSlider(material, "_NaHairShadowOffset", 3, "手动 Y 轴偏移 (下 - / 上 +)", -0.04f, 0.04f);
+                        DrawVector4ComponentSlider(material, "_NaHairShadowOffset", 0, "随主光水平偏移幅度", 0.0f, 0.04f);
+                        DrawVector4ComponentSlider(material, "_NaHairShadowOffset", 1, "随主光竖直偏移幅度", 0.0f, 0.04f);
                     }
                     DrawProp(_NaHairShadowLightFollow, "跟随主光方向比例");
                     DrawProp(_NaHairShadowUpClamp, "仰拍/俯拍视角防漂移收紧");
@@ -1080,8 +1171,7 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentSpec);
             if (_NaUseFabricSheen != null)
             {
-                DrawToggle(_NaUseFabricSheen, "开启布料/毛衣/兽耳微绒柔光 (Charlie Sheen · 零贴图)");
-                if (_NaUseFabricSheen.floatValue > 0.5f)
+                if (DrawToggle(_NaUseFabricSheen, "开启布料/毛衣/兽耳微绒柔光 (Charlie Sheen · 零贴图)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaSheenStrength, "微绒柔光强度");
@@ -1093,8 +1183,7 @@ namespace lilToon
             EditorGUILayout.Space(3);
             if (_NaUseStockings != null)
             {
-                DrawToggle(_NaUseStockings, "开启丝袜 / 轻纱专项模块 (零贴图即可生效)");
-                if (_NaUseStockings.floatValue > 0.5f)
+                if (DrawToggle(_NaUseStockings, "开启丝袜 / 轻纱专项模块 (零贴图即可生效)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaStockingsBlend, "丝袜透肉混合比例");
@@ -1117,14 +1206,12 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentSpec);
             if (_NaUseMetalMatCap != null)
             {
-                DrawToggle(_NaUseMetalMatCap, "开启金属双色 MatCap (支持零贴图程序化反射)");
-                if (_NaUseMetalMatCap.floatValue > 0.5f)
+                if (DrawToggle(_NaUseMetalMatCap, "开启金属双色 MatCap (支持零贴图程序化反射)"))
                 {
                     EditorGUI.indentLevel++;
                     DrawProp(_NaMetalStrength, "金属质感总强度");
                     DrawProp(_NaMetalUseMask, "绑定 lilToon Metallic 贴图遮罩 (共享材质时推荐)");
-                    DrawToggle(_NaMetalUseTex, "使用自定义 MatCap 贴图 (关闭=内置程序化金属球)");
-                    if (_NaMetalUseTex != null && _NaMetalUseTex.floatValue > 0.5f && _NaMetalMatCapTex != null)
+                    if (DrawToggle(_NaMetalUseTex, "使用自定义 MatCap 贴图 (关闭=内置程序化金属球)") && _NaMetalMatCapTex != null)
                     {
                         m_MaterialEditor.TexturePropertySingleLine(new GUIContent("自定义金属 MatCap 贴图"), _NaMetalMatCapTex);
                     }
@@ -1150,8 +1237,7 @@ namespace lilToon
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentOk);
             if (_NaUseGTTonemap != null)
             {
-                DrawToggle(_NaUseGTTonemap, "开启角色侧 GT 护色防爆 (强光不死白 · 保留自发光 Bloom)");
-                if (_NaUseGTTonemap.floatValue > 0.5f)
+                if (DrawToggle(_NaUseGTTonemap, "开启角色侧 GT 护色防爆 (强光不死白 · 保留自发光 Bloom)"))
                 {
                     EditorGUILayout.HelpBox("说明：作用于主光/太阳光防爆白，并同步联动单盏局部彩灯的高光护色肩部压缩；多盏彩灯总叠加防爆白请配合第 5 区「多灯防爆白上限」。", MessageType.Info);
                     EditorGUI.indentLevel++;
@@ -1170,13 +1256,51 @@ namespace lilToon
             if (prop != null) m_MaterialEditor.ShaderProperty(prop, label);
         }
 
-        private void DrawToggle(MaterialProperty prop, string label)
+        // Returns the PRE-CHANGE value so conditional child layouts stay identical between Layout and MouseUp/Repaint events.
+        private bool DrawToggle(MaterialProperty prop, string label)
         {
-            if (prop == null) return;
-            bool val = prop.floatValue > 0.5f;
+            if (prop == null) return false;
+            bool prevVal = prop.floatValue > 0.5f;
+            bool prevMixed = EditorGUI.showMixedValue;
+            EditorGUI.showMixedValue = prop.hasMixedValue;
             EditorGUI.BeginChangeCheck();
-            val = EditorGUILayout.Toggle(label, val);
-            if (EditorGUI.EndChangeCheck()) prop.floatValue = val ? 1f : 0f;
+            bool nextVal = EditorGUILayout.Toggle(label, prevVal);
+            EditorGUI.showMixedValue = prevMixed;
+            if (EditorGUI.EndChangeCheck()) prop.floatValue = nextVal ? 1f : 0f;
+            return prevVal;
+        }
+
+        private void DrawVector4ComponentSlider(Material fallback, string propName, int compIndex, string label, float min, float max)
+        {
+            float firstVal = 0f;
+            bool hasFirst = false;
+            bool mixed = false;
+            ForEachTargetMaterial(fallback, m =>
+            {
+                if (m == null || !m.HasProperty(propName)) return;
+                float v = m.GetVector(propName)[compIndex];
+                if (!hasFirst) { firstVal = v; hasFirst = true; }
+                else if (Mathf.Abs(v - firstVal) > 1e-5f) { mixed = true; }
+            });
+            if (!hasFirst) return;
+
+            bool prevMixed = EditorGUI.showMixedValue;
+            EditorGUI.showMixedValue = mixed;
+            EditorGUI.BeginChangeCheck();
+            float nextVal = EditorGUILayout.Slider(label, firstVal, min, max);
+            EditorGUI.showMixedValue = prevMixed;
+            if (EditorGUI.EndChangeCheck())
+            {
+                ForEachTargetMaterial(fallback, m =>
+                {
+                    if (m == null || !m.HasProperty(propName)) return;
+                    Undo.RecordObject(m, "Edit " + propName);
+                    Vector4 vec = m.GetVector(propName);
+                    vec[compIndex] = nextVal;
+                    m.SetVector(propName, vec);
+                    EditorUtility.SetDirty(m);
+                });
+            }
         }
 
         private void ForEachTargetMaterial(Material fallback, System.Action<Material> action)

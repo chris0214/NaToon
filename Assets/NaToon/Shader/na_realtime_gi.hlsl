@@ -170,7 +170,7 @@ void naSampleUnityBakedProbeSH(float3 positionWS, out float valid, out float3 L0
     float4 shAg = unity_SHAg;
     float4 shAb = unity_SHAb;
     bool usedLPPV = false;
-    #if defined(LIL_USE_LPPV) && !defined(LIL_OUTLINE)
+    #if UNITY_LIGHT_PROBE_PROXY_VOLUME && !defined(LIL_OUTLINE)
         if (unity_ProbeVolumeParams.x == 1.0)
         {
             float3 lpPos = (unity_ProbeVolumeParams.y == 1.0) ? lilOptMul(unity_ProbeVolumeWorldToObject, positionWS).xyz : positionWS;
@@ -231,11 +231,11 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
                 float3 safeV = naSafeNormalize(fd.V, float3(0.0, 0.0, 1.0));
                 float lvSmooth = clamp(1.0 - _NaGGXRoughness, 0.05, 0.94);
                 float3 lvF0 = lerp(float3(0.04, 0.04, 0.04), max(fd.albedo, 0.04), saturate(_NaGGXAlbedoTint));
-                LightVolumeSHSpecular(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, lvSpec, lvF0, lvSmooth, safeN, safeV, float3(0.0, 0.0, 0.0), 3.0);
+                LightVolumeSHSpecular(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, lvSpec, lvF0, lvSmooth, facingN, safeV, float3(0.0, 0.0, 0.0), 3.0);
             }
             else
             {
-                LightVolumeSH(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, float3(0.0, 0.0, 0.0), safeN, 3.0);
+                LightVolumeSH(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, float3(0.0, 0.0, 0.0), facingN, 3.0);
             }
         #else
             LightVolumeSH(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, float3(0.0, 0.0, 0.0), safeN, 3.0);
@@ -260,6 +260,8 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
     float3 dirSunRaw = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) : float3(0.0, 0.0, 0.0);
 
     // Preserve existing VRCLV base injection & camera-invariant dominant light direction when VRCLV is active
+    // On LIGHTMAP_ON static meshes, preserve baked unity_Lightmap in fd.lightColor (never overwrite with VRCLV/stale SH)!
+    #if !defined(LIGHTMAP_ON)
     if (hasVRCLV)
     {
         float3 mainDir = _WorldSpaceLightPos0.xyz * OpenLitLuminance(dirSunRaw);
@@ -293,6 +295,32 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
             fd.indLightColor = indirectLight;
         #endif
     }
+    #if defined(LIL_OUTLINE)
+    else
+    {
+        // LIL_OUTLINE omits LIL_V2F_LIGHTDIRECTION (leaving fd.L at lilInitFragData's dummy (0,1,0)):
+        // reconstruct true ForwardBase dominant light direction (Directional Sun + Baked SH9 + Custom Override)!
+        float3 olMainDir = _WorldSpaceLightPos0.xyz * OpenLitLuminance(dirSunRaw);
+        float3 olShDir = (unity_SHAr.xyz + unity_SHAg.xyz + unity_SHAb.xyz) * 0.3333333;
+        float3 olShDirAbs = float3(olShDir.x, abs(olShDir.y), olShDir.z);
+        float3 olCustomDir = ComputeCustomLightDirection(_LightDirectionOverride);
+        float3 olFallbackDir = float3(0.001, 0.002, 0.001);
+        fd.L = naSafeNormalize(olShDirAbs + olMainDir + olCustomDir + olFallbackDir, float3(0.0, 1.0, 0.0));
+        fd.ln = dot(fd.L, fd.N);
+    }
+    #endif
+    #else
+    #if defined(LIL_OUTLINE)
+    {
+        float3 olMainDir = _WorldSpaceLightPos0.xyz * OpenLitLuminance(dirSunRaw);
+        float3 olCustomDir = ComputeCustomLightDirection(_LightDirectionOverride);
+        float3 olFallbackDir = float3(0.001, 0.002, 0.001);
+        fd.L = naSafeNormalize(olMainDir + olCustomDir + olFallbackDir, float3(0.0, 1.0, 0.0));
+        fd.ln = dot(fd.L, fd.N);
+    }
+    #endif
+    return;
+    #endif
 
     // 2. Unified World-Matched Geomerics Non-Linear SH + Bidirectional Dark Control (VRCLV -> NaGI Live Probe -> Unity Baked SH9)
     //   _NaDarkShadowLift > 0: Monotonic Soft-Toe Dark Rescue (reads baked probes cleanly in dim rooms)
@@ -699,7 +727,7 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
     if (_NaUseGGXSpec > 0.5 && _NaGGXStrength > 0.001 && dot(gi.pointSpec, float3(1.0, 1.0, 1.0)) > 1e-5)
     {
         float3 ptSpecCol = lerp(gi.pointSpec, lilGray(gi.pointSpec).xxx, mono);
-        float3 scaledSpec = ptSpecCol * (max(_NaGGXStrength, 0.0) * max(_NaAddLightSpecScale, 0.0) * faceAtten * 0.48 * unlitKeep);
+        float3 scaledSpec = ptSpecCol * (max(_NaGGXStrength, 0.0) * max(_NaAddLightSpecScale, 0.0) * faceAtten * 0.48 * unlitKeep * crushKeep);
         safePtSpec = scaledSpec / (1.0 + scaledSpec * 0.75);
     }
 

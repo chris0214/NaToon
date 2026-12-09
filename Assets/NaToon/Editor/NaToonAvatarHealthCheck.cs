@@ -22,6 +22,7 @@ namespace lilToon
         public readonly List<TextureImporter> SrgbShiftImporters = new List<TextureImporter>();
         public readonly List<string> SrgbShiftTexNames = new List<string>();
         public readonly List<AnimationClip> RevertingSwapClips = new List<AnimationClip>();
+        public int ExpectedHairStencilRef = 86;
 
         public int FixableIssueCategoryCount =>
             (MultiLightDesyncMats.Count > 0 ? 1 : 0) +
@@ -86,11 +87,15 @@ namespace lilToon
             bool anyHairShadowOn = hairMats != null && hairMats.Any(m => GetF(m, "_NaUseHairShadow", 0f) > 0.5f);
             if (anyHairShadowOn)
             {
+                int expectedRef = ResolveExpectedHairStencilRef(faceMats, hairMats);
+                rpt.ExpectedHairStencilRef = expectedRef;
+
                 if (faceMats != null)
                 {
                     foreach (var fm in faceMats)
                     {
-                        if (Mathf.RoundToInt(GetF(fm, "_StencilRef", 0f)) != 86 ||
+                        if (!IsStencilHairShadowFaceCandidate(fm, expectedRef)) continue;
+                        if (Mathf.RoundToInt(GetF(fm, "_StencilRef", 0f)) != expectedRef ||
                             Mathf.RoundToInt(GetF(fm, "_StencilComp", 8f)) != (int)CompareFunction.Always ||
                             Mathf.RoundToInt(GetF(fm, "_StencilPass", 0f)) != (int)StencilOp.Replace)
                         {
@@ -101,7 +106,7 @@ namespace lilToon
                 foreach (var hm in hairMats)
                 {
                     if (GetF(hm, "_NaUseHairShadow", 0f) > 0.5f &&
-                        Mathf.RoundToInt(GetF(hm, "_NaHairShadowStencilRef", 0f)) != 86)
+                        Mathf.RoundToInt(GetF(hm, "_NaHairShadowStencilRef", 0f)) != expectedRef)
                     {
                         rpt.BadHairStencilMats.Add(hm);
                     }
@@ -110,26 +115,26 @@ namespace lilToon
 
             if (avatarRoot != null)
             {
-                rpt.ActiveFakeShadows.AddRange(
-                    avatarRoot.GetComponentsInChildren<Renderer>(true)
-                        .SelectMany(r => r.sharedMaterials)
-                        .Where(m => m != null && m.shader != null
-                            && (m.shader.name.Contains("FakeShadow") || m.name.ToLowerInvariant().Contains("fakeshadow"))
-                            && (!m.HasProperty("_Invisible") || m.GetFloat("_Invisible") < 0.5f)
-                            && (!m.HasProperty("_ColorMask") || m.GetFloat("_ColorMask") > 0.5f))
-                        .Distinct());
+                // Only flag legacy lilToon FakeShadow materials when NaToon Stencil Hair Shadow is active
+                // and the material actually exposes lilToon visibility/mask properties that can be safely disabled.
+                if (anyHairShadowOn)
+                {
+                    rpt.ActiveFakeShadows.AddRange(
+                        avatarRoot.GetComponentsInChildren<Renderer>(true)
+                            .SelectMany(r => r.sharedMaterials)
+                            .Where(m => NaToonAvatarTool.IsLilToonFakeShadowMaterial(m)
+                                && (m.HasProperty("_Invisible") || m.HasProperty("_ColorMask"))
+                                && (!m.HasProperty("_Invisible") || m.GetFloat("_Invisible") < 0.5f)
+                                && (!m.HasProperty("_ColorMask") || m.GetFloat("_ColorMask") > 0.5f))
+                            .Distinct());
+                }
 
                 bool anyHairUV7Wanted = hairMats != null && hairMats.Any(m => GetF(m, "_NaUseHairSpec", 0f) > 0.5f && GetF(m, "_NaHairNormalSource", 0f) < 1.5f);
                 if (anyHairUV7Wanted)
                 {
                     foreach (var r in avatarRoot.GetComponentsInChildren<Renderer>(true))
                     {
-                        if (r == null) continue;
-                        if (r.name.ToLowerInvariant().Contains("tail")) continue;
-                        bool isHairR = r.sharedMaterials.Any(m => m != null && (
-                            NaToonStylePresets.DetectRole(m) == NaToonMaterialRole.Hair ||
-                            (m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") > 0.5f)));
-                        if (!isHairR) continue;
+                        if (!NaToonStylePresets.IsHairRenderer(r)) continue;
                         Mesh mesh = NaToonHairNormalBaker.GetSharedMesh(r);
                         if (mesh != null && !NaToonHairNormalBaker.HasBakedUV7SphericalNormals(mesh))
                             rpt.UnbakedHairRenderers.Add(r);
@@ -146,13 +151,15 @@ namespace lilToon
         {
             if (rpt == null) return;
 
-            foreach (var m in rpt.MultiLightDesyncMats) NaToonStylePresets.ApplyMultiLightBlendMode(m, true, recordUndo: true);
-            foreach (var m in rpt.OutlineMismatchMats) NaToonStylePresets.SwitchToOutlineShader(m, recordUndo: true);
+            foreach (var m in rpt.MultiLightDesyncMats) if (m != null) NaToonStylePresets.ApplyMultiLightBlendMode(m, true, recordUndo: true);
+            foreach (var m in rpt.OutlineMismatchMats) if (m != null) NaToonStylePresets.SwitchToOutlineShader(m, recordUndo: true);
 
+            int targetRef = rpt.ExpectedHairStencilRef > 0 ? rpt.ExpectedHairStencilRef : 86;
             foreach (var fm in rpt.BadFaceStencilMats)
             {
-                Undo.RecordObject(fm, "Fix Face Stencil 86");
-                SetF(fm, "_StencilRef", 86f);
+                if (fm == null) continue;
+                Undo.RecordObject(fm, "Fix Face Hair Shadow Stencil");
+                SetF(fm, "_StencilRef", targetRef);
                 SetF(fm, "_StencilComp", (float)CompareFunction.Always);
                 SetF(fm, "_StencilPass", (float)StencilOp.Replace);
                 SetF(fm, "_NaUseHairShadow", 0f);
@@ -160,27 +167,25 @@ namespace lilToon
             }
             foreach (var hm in rpt.BadHairStencilMats)
             {
-                Undo.RecordObject(hm, "Fix Hair Stencil 86");
-                SetF(hm, "_NaHairShadowStencilRef", 86f);
+                if (hm == null) continue;
+                Undo.RecordObject(hm, "Fix Hair Shadow Stencil");
+                SetF(hm, "_NaHairShadowStencilRef", targetRef);
                 EditorUtility.SetDirty(hm);
             }
             if (rpt.BadFaceStencilMats.Count > 0 && hairMats != null)
             {
                 foreach (var hm in hairMats)
                 {
-                    Undo.RecordObject(hm, "Sync Hair Stencil");
-                    SetF(hm, "_NaHairShadowStencilRef", 86f);
+                    if (hm == null || GetF(hm, "_NaUseHairShadow", 0f) <= 0.5f) continue;
+                    Undo.RecordObject(hm, "Sync Hair Shadow Stencil");
+                    SetF(hm, "_NaHairShadowStencilRef", targetRef);
                     EditorUtility.SetDirty(hm);
                 }
             }
-            foreach (var fm in rpt.ActiveFakeShadows)
+            if (rpt.ActiveFakeShadows.Count > 0)
             {
-                Undo.RecordObject(fm, "Disable Legacy FakeShadow");
-                SetF(fm, "_Invisible", 1f);
-                SetF(fm, "_ColorMask", 0f);
-                SetF(fm, "_ZWrite", 0f);
-                SetF(fm, "_StencilComp", (float)CompareFunction.Never);
-                EditorUtility.SetDirty(fm);
+                // Non-destructive clone & renderer slot swap so shared vendor FakeShadow .mat assets are NEVER mutated in-place!
+                NaToonAvatarTool.DisableFakeShadowMaterialsNonDestructively(avatarRoot, rpt.ActiveFakeShadows);
             }
             if (rpt.UnbakedHairRenderers.Count > 0 && avatarRoot != null)
             {
@@ -188,6 +193,7 @@ namespace lilToon
             }
             foreach (var imp in rpt.SrgbShiftImporters)
             {
+                if (imp == null) continue;
                 imp.sRGBTexture = false;
                 imp.SaveAndReimport();
             }
@@ -259,6 +265,72 @@ namespace lilToon
             }
 
             return mixedOriginSharedCount;
+        }
+
+        internal static bool IsStencilHairShadowFaceCandidate(Material m, int targetStencilRef)
+        {
+            if (m == null) return false;
+            string lower = m.name.ToLowerInvariant();
+            if (lower.Contains("brow") || lower.Contains("lash") ||
+                lower.Contains("mouth") || lower.Contains("teeth") || lower.Contains("tongue") ||
+                lower.Contains("headphone") || lower.Contains("headband") || lower.Contains("headset"))
+                return false;
+
+            int curRef = Mathf.RoundToInt(GetF(m, "_StencilRef", 0f));
+            int curComp = Mathf.RoundToInt(GetF(m, "_StencilComp", (float)CompareFunction.Always));
+            int curPass = Mathf.RoundToInt(GetF(m, "_StencilPass", (float)StencilOp.Keep));
+            // Preserve intentional non-default custom stencil setups (e.g. eyebrow-through-hair readers/writers on other refs)
+            bool hasCustomOtherStencil =
+                (curComp != (int)CompareFunction.Always && curRef != targetStencilRef) ||
+                (curRef != 0 && curRef != targetStencilRef && curPass != (int)StencilOp.Keep);
+            return !hasCustomOtherStencil;
+        }
+
+        internal static int ResolveExpectedHairStencilRef(List<Material> faceMats, List<Material> hairMats)
+        {
+            var activeHairRefs = new HashSet<int>();
+            int firstHairRef = 0;
+            if (hairMats != null)
+            {
+                foreach (var hm in hairMats)
+                {
+                    if (hm == null || GetF(hm, "_NaUseHairShadow", 0f) <= 0.5f) continue;
+                    int r = Mathf.RoundToInt(GetF(hm, "_NaHairShadowStencilRef", 86f));
+                    if (r > 0 && r <= 255)
+                    {
+                        if (firstHairRef == 0) firstHairRef = r;
+                        activeHairRefs.Add(r);
+                    }
+                }
+            }
+
+            // 1. Prefer an existing Face writer whose ref already matches an active Hair caster (or 86 if present)
+            int firstFaceWriterRef = 0;
+            int matchedFaceRef = 0;
+            if (faceMats != null)
+            {
+                foreach (var fm in faceMats)
+                {
+                    if (fm == null) continue;
+                    string lower = fm.name.ToLowerInvariant();
+                    if (lower.Contains("brow") || lower.Contains("lash") || lower.Contains("mouth") ||
+                        lower.Contains("teeth") || lower.Contains("tongue"))
+                        continue;
+                    int r = Mathf.RoundToInt(GetF(fm, "_StencilRef", 0f));
+                    int comp = Mathf.RoundToInt(GetF(fm, "_StencilComp", (float)CompareFunction.Always));
+                    int pass = Mathf.RoundToInt(GetF(fm, "_StencilPass", (float)StencilOp.Keep));
+                    if (r > 0 && r <= 255 && comp == (int)CompareFunction.Always && pass == (int)StencilOp.Replace)
+                    {
+                        if (firstFaceWriterRef == 0 || r == 86) firstFaceWriterRef = r;
+                        if (activeHairRefs.Contains(r) && (matchedFaceRef == 0 || r == 86)) matchedFaceRef = r;
+                    }
+                }
+            }
+
+            if (matchedFaceRef > 0) return matchedFaceRef;
+            if (firstFaceWriterRef > 0) return firstFaceWriterRef;
+            if (firstHairRef > 0) return firstHairRef;
+            return 86;
         }
 
         private static float GetF(Material m, string prop, float fallback)

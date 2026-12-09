@@ -24,6 +24,7 @@ namespace lilToon
             public Animator AnimatorComp;
             public Component DescriptorComp;
             public string ArrayPropName;
+            public string SinglePropName;
             public int LayerIndex;
             public RuntimeAnimatorController Controller;
         }
@@ -45,33 +46,62 @@ namespace lilToon
                 }
             }
 
-            // Reflection / SerializedObject scan for VRCAvatarDescriptor layers (works with or without VRChat SDK!)
+            // Reflection / SerializedObject scan for VRCAvatarDescriptor layers & ModularAvatarMergeAnimator (zero SDK/MA hard dependency!)
             foreach (var comp in root.GetComponentsInChildren<Component>(true))
             {
                 if (comp == null) continue;
-                if (!string.Equals(comp.GetType().Name, "VRCAvatarDescriptor", StringComparison.Ordinal)) continue;
+                string typeName = comp.GetType().Name;
 
-                var so = new SerializedObject(comp);
-                string[] layerProps = { "baseAnimationLayers", "specialAnimationLayers" };
-                foreach (string propName in layerProps)
+                if (string.Equals(typeName, "VRCAvatarDescriptor", StringComparison.Ordinal))
                 {
-                    SerializedProperty arr = so.FindProperty(propName);
-                    if (arr == null || !arr.isArray) continue;
-                    for (int idx = 0; idx < arr.arraySize; idx++)
+                    var so = new SerializedObject(comp);
+                    SerializedProperty customLayersProp = so.FindProperty("customizeAnimationLayers");
+                    if (customLayersProp != null && customLayersProp.propertyType == SerializedPropertyType.Boolean && !customLayersProp.boolValue)
                     {
-                        SerializedProperty elem = arr.GetArrayElementAtIndex(idx);
-                        SerializedProperty ctrlProp = elem?.FindPropertyRelative("animatorController");
-                        var ctrl = ctrlProp?.objectReferenceValue as RuntimeAnimatorController;
-                        if (ctrl != null)
+                        continue;
+                    }
+                    string[] layerProps = { "baseAnimationLayers", "specialAnimationLayers" };
+                    foreach (string propName in layerProps)
+                    {
+                        SerializedProperty arr = so.FindProperty(propName);
+                        if (arr == null || !arr.isArray) continue;
+                        for (int idx = 0; idx < arr.arraySize; idx++)
                         {
-                            slots.Add(new ControllerSlot
+                            SerializedProperty elem = arr.GetArrayElementAtIndex(idx);
+                            SerializedProperty isDefProp = elem?.FindPropertyRelative("isDefault");
+                            if (isDefProp != null && isDefProp.propertyType == SerializedPropertyType.Boolean && isDefProp.boolValue)
                             {
-                                DescriptorComp = comp,
-                                ArrayPropName = propName,
-                                LayerIndex = idx,
-                                Controller = ctrl
-                            });
+                                continue;
+                            }
+                            SerializedProperty ctrlProp = elem?.FindPropertyRelative("animatorController");
+                            var ctrl = ctrlProp?.objectReferenceValue as RuntimeAnimatorController;
+                            if (ctrl != null)
+                            {
+                                slots.Add(new ControllerSlot
+                                {
+                                    DescriptorComp = comp,
+                                    ArrayPropName = propName,
+                                    LayerIndex = idx,
+                                    Controller = ctrl
+                                });
+                            }
                         }
+                    }
+                }
+                else if (string.Equals(typeName, "ModularAvatarMergeAnimator", StringComparison.Ordinal))
+                {
+                    var so = new SerializedObject(comp);
+                    SerializedProperty ctrlProp = so.FindProperty("animator");
+                    var ctrl = ctrlProp?.objectReferenceValue as RuntimeAnimatorController;
+                    if (ctrl != null)
+                    {
+                        slots.Add(new ControllerSlot
+                        {
+                            DescriptorComp = comp,
+                            SinglePropName = "animator",
+                            LayerIndex = -1,
+                            Controller = ctrl
+                        });
                     }
                 }
             }
@@ -88,7 +118,8 @@ namespace lilToon
             Dictionary<Material, Material> matCache,
             HashSet<string> usedAssetPaths,
             HashSet<Material> skippedSet,
-            NaToonConversionReport report)
+            NaToonConversionReport report,
+            bool convertUnmappedMaterials = true)
         {
             var slots = CollectAvatarControllerSlots(root);
             if (slots.Count == 0) return;
@@ -112,9 +143,17 @@ namespace lilToon
                             if (!matCache.ContainsKey(refMat) &&
                                 IsConvertibleStockLilToonMaterial(refMat))
                             {
-                                NaToonAvatarTool.ConvertSingleMaterialIfSupported(
-                                    refMat, matSaveFolder, highQuality, cloneMaterials, faceStencilRef,
-                                    matCache, usedAssetPaths, skippedSet, report);
+                                if (convertUnmappedMaterials)
+                                {
+                                    NaToonAvatarTool.ConvertSingleMaterialIfSupported(
+                                        refMat, matSaveFolder, highQuality, cloneMaterials, faceStencilRef,
+                                        matCache, usedAssetPaths, skippedSet, report);
+                                }
+                                else
+                                {
+                                    hitKeys++;
+                                    continue;
+                                }
                             }
                             if (matCache.TryGetValue(refMat, out Material mapped) && mapped != null && mapped != refMat)
                             {
@@ -259,10 +298,48 @@ namespace lilToon
             string animSaveFolder,
             NaToonConversionReport report = null)
         {
-            if (root == null || matMap == null || matMap.Count == 0) return 0;
+            if (root == null || matMap == null) return 0;
 
             var slots = CollectAvatarControllerSlots(root);
             if (slots.Count == 0) return 0;
+
+            // Convert any animation-only unmounted stock lilToon materials on-demand right when remap is approved.
+            if (report != null && !string.IsNullOrEmpty(report.OutputFolder))
+            {
+                var usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in matMap)
+                {
+                    string p = kv.Value != null ? AssetDatabase.GetAssetPath(kv.Value)?.Replace('\\', '/') : null;
+                    if (!string.IsNullOrEmpty(p)) usedPaths.Add(p);
+                }
+                var skippedSet = new HashSet<Material>();
+                var visitedForConvert = new HashSet<AnimationClip>();
+                NaToonAvatarTool.EnsureAssetFolder(report.OutputFolder);
+                foreach (var slot in slots)
+                {
+                    if (slot.Controller == null || slot.Controller.animationClips == null) continue;
+                    foreach (var clip in slot.Controller.animationClips)
+                    {
+                        if (clip == null || !visitedForConvert.Add(clip)) continue;
+                        foreach (var b in EnumerateMaterialCurveBindings(clip))
+                        {
+                            var keys = AnimationUtility.GetObjectReferenceCurve(clip, b);
+                            if (keys == null) continue;
+                            foreach (var k in keys)
+                            {
+                                if (k.value is Material refMat && !matMap.ContainsKey(refMat) && IsConvertibleStockLilToonMaterial(refMat))
+                                {
+                                    NaToonAvatarTool.ConvertSingleMaterialIfSupported(
+                                        refMat, report.OutputFolder, highQuality: true, cloneMaterials: true, faceStencilRef: 86,
+                                        matMap, usedPaths, skippedSet, report);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (matMap.Count == 0) return 0;
 
             string normAnimFolder = animSaveFolder.Replace('\\', '/').TrimEnd('/');
             string clipsFolder = normAnimFolder + "/Clips";
@@ -411,11 +488,10 @@ namespace lilToon
             HashSet<Material> skippedSet,
             NaToonConversionReport report)
         {
-            string sPath = AssetDatabase.GetAssetPath(stockMat);
-            string sGuid = !string.IsNullOrEmpty(sPath) ? AssetDatabase.AssetPathToGUID(sPath) : "";
-            string sTag  = NaToonAvatarTool.ComputeShortSourceTag(stockMat, stockMat.name);
+            string sKey = NaToonAvatarTool.ComputeSourceAssetKey(stockMat);
+            string sTag = NaToonAvatarTool.ComputeShortSourceTag(stockMat, stockMat.name);
 
-            if (!string.IsNullOrEmpty(sGuid) && existingByFullGuid.TryGetValue(sGuid, out Material byGuid))
+            if (!string.IsNullOrEmpty(sKey) && existingByFullGuid.TryGetValue(sKey, out Material byGuid))
                 return byGuid;
             if (!string.IsNullOrEmpty(sTag) && existingByShortTag.TryGetValue(sTag, out Material byTag))
                 return byTag;
@@ -450,23 +526,40 @@ namespace lilToon
                     });
                     if (!needsRemap) continue;
 
-                    string clipTag = NaToonAvatarTool.ComputeShortSourceTag(srcClip, srcClip.name);
-                    string safeClip = NaToonAvatarTool.SanitizeAssetName(srcClip.name);
-                    string clipPath = $"{clipsFolder}/{safeClip}_{clipTag}_NaToon.anim";
-                    int dedupe = 2;
-                    while (usedClipPaths.Contains(clipPath))
+                    string normClipsFolder = clipsFolder.Replace('\\', '/').TrimEnd('/');
+                    string normSrcClipPath = AssetDatabase.GetAssetPath(srcClip)?.Replace('\\', '/') ?? "";
+                    string clipPath;
+                    if (!string.IsNullOrEmpty(normSrcClipPath) &&
+                        normSrcClipPath.StartsWith(normClipsFolder + "/", StringComparison.OrdinalIgnoreCase) &&
+                        normSrcClipPath.EndsWith("_NaToon.anim", StringComparison.OrdinalIgnoreCase))
                     {
-                        clipPath = $"{clipsFolder}/{safeClip}_{clipTag}_{dedupe}_NaToon.anim";
-                        dedupe++;
+                        clipPath = normSrcClipPath;
+                        usedClipPaths.Add(clipPath);
                     }
-                    usedClipPaths.Add(clipPath);
+                    else
+                    {
+                        string clipTag = NaToonAvatarTool.ComputeShortSourceTag(srcClip, srcClip.name);
+                        string safeClip = NaToonAvatarTool.SanitizeAssetName(srcClip.name);
+                        clipPath = $"{normClipsFolder}/{safeClip}_{clipTag}_NaToon.anim";
+                        int dedupe = 2;
+                        while (usedClipPaths.Contains(clipPath))
+                        {
+                            clipPath = $"{normClipsFolder}/{safeClip}_{clipTag}_{dedupe}_NaToon.anim";
+                            dedupe++;
+                        }
+                        usedClipPaths.Add(clipPath);
+                    }
 
                     AnimationClip dstClip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
                     if (dstClip != null)
                     {
-                        string keptName = dstClip.name;
-                        EditorUtility.CopySerialized(srcClip, dstClip);
-                        dstClip.name = keptName;
+                        Undo.RecordObject(dstClip, "Update Remapped NaToon AnimationClip");
+                        if (dstClip != srcClip)
+                        {
+                            string keptName = dstClip.name;
+                            EditorUtility.CopySerialized(srcClip, dstClip);
+                            dstClip.name = keptName;
+                        }
                     }
                     else
                     {
@@ -567,9 +660,29 @@ namespace lilToon
             {
                 if (AssetDatabase.LoadAssetAtPath<AnimatorController>(dstCtrlPath) != null)
                 {
-                    AssetDatabase.DeleteAsset(dstCtrlPath);
+                    // Overwrite controller bytes in place while keeping .meta intact so its Unity GUID is NEVER destroyed!
+                    string srcAbs = Path.GetFullPath(srcCtrlPath);
+                    string dstAbs = Path.GetFullPath(dstCtrlPath);
+                    if (File.Exists(srcAbs) && File.Exists(dstAbs))
+                    {
+                        FileAttributes dstAttr = File.GetAttributes(dstAbs);
+                        if ((dstAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, dstAttr & ~FileAttributes.ReadOnly);
+                        File.Copy(srcAbs, dstAbs, overwrite: true);
+                        FileAttributes copiedAttr = File.GetAttributes(dstAbs);
+                        if ((copiedAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, copiedAttr & ~FileAttributes.ReadOnly);
+                        AssetDatabase.ImportAsset(dstCtrlPath, ImportAssetOptions.ForceUpdate);
+                    }
+                    else
+                    {
+                        AssetDatabase.DeleteAsset(dstCtrlPath);
+                        if (!AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath))
+                        {
+                            Debug.LogError($"[NaToon] 复制 AnimatorController 失败：{srcCtrlPath} -> {dstCtrlPath}");
+                            return null;
+                        }
+                    }
                 }
-                if (!AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath))
+                else if (!AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath))
                 {
                     Debug.LogError($"[NaToon] 复制 AnimatorController 失败：{srcCtrlPath} -> {dstCtrlPath}");
                     return null;
@@ -620,6 +733,7 @@ namespace lilToon
                 if (st == null || st.motion == null) continue;
                 if (st.motion is AnimationClip clip && clipMap.TryGetValue(clip, out AnimationClip mapped))
                 {
+                    Undo.RecordObject(st, "Remap NaToon AnimatorState Clip");
                     st.motion = mapped;
                     EditorUtility.SetDirty(st);
                 }
@@ -628,6 +742,7 @@ namespace lilToon
                     BlendTree updated = ReplaceClipsInBlendTree(bt, clipMap, dstAC, normDstCtrlPath, clonedBlendTrees);
                     if (updated != bt)
                     {
+                        Undo.RecordObject(st, "Remap NaToon AnimatorState BlendTree");
                         st.motion = updated;
                         EditorUtility.SetDirty(st);
                     }
@@ -745,6 +860,7 @@ namespace lilToon
             }
             if (changed)
             {
+                Undo.RecordObject(working, "Remap NaToon BlendTree Clips");
                 working.children = children;
                 EditorUtility.SetDirty(working);
             }
@@ -758,6 +874,17 @@ namespace lilToon
                 Undo.RecordObject(slot.AnimatorComp, "Bind Remapped NaToon Animator");
                 slot.AnimatorComp.runtimeAnimatorController = replacementCtrl;
                 EditorUtility.SetDirty(slot.AnimatorComp);
+            }
+            else if (slot.DescriptorComp != null && !string.IsNullOrEmpty(slot.SinglePropName))
+            {
+                var so = new SerializedObject(slot.DescriptorComp);
+                SerializedProperty ctrlProp = so.FindProperty(slot.SinglePropName);
+                if (ctrlProp != null)
+                {
+                    ctrlProp.objectReferenceValue = replacementCtrl;
+                    so.ApplyModifiedProperties();
+                    EditorUtility.SetDirty(slot.DescriptorComp);
+                }
             }
             else if (slot.DescriptorComp != null && !string.IsNullOrEmpty(slot.ArrayPropName))
             {

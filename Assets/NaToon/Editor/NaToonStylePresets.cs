@@ -148,29 +148,131 @@ namespace lilToon
 
             string raw = mat.name;
             string n = raw.ToLowerInvariant();
-            bool hasFaceToken = n.Contains("face") || n.Contains("head") || n.Contains("kao") || raw.Contains("顔") || raw.Contains("かお") || raw.Contains("脸");
-            if (n.Contains("effect") || n.Contains("fx_") || n.Contains("aura") || n.Contains("halo") ||
-                n.Contains("tear") || n.Contains("sweat") || n.Contains("namida") ||
+            var tokens = TokenizeAsciiWords(raw);
+
+            bool isGlasses = n.Contains("eyeglass") || n.Contains("glasses") || HasAnyToken(tokens, "glass");
+            bool isBrow = n.Contains("eyebrow") || HasAnyToken(tokens, "brow", "brows");
+            bool hasFaceToken = n.Contains("face") || isBrow || HasAnyToken(tokens, "head", "cheek", "mouth", "kao")
+                             || raw.Contains("顔") || raw.Contains("かお") || raw.Contains("脸") || raw.Contains("面");
+            bool isHairToken = n.Contains("hair") || n.Contains("bang") || n.Contains("ahoge") || n.Contains("ponytail")
+                            || n.Contains("twintail") || n.Contains("pigtail") || n.Contains("sidetail")
+                            || HasAnyToken(tokens, "twin", "twins", "kami")
+                            || raw.Contains("髪") || raw.Contains("かみ") || raw.Contains("刘海")
+                            || (raw.Contains("发") && !raw.Contains("发光"));
+
+            if (n.Contains("effect") || n.Contains("aura") || n.Contains("halo") || n.Contains("namida") ||
+                HasAnyToken(tokens, "fx", "vfx", "tear", "tears", "sweat") ||
                 (!hasFaceToken && n.Contains("expression")) ||
                 raw.Contains("エフェクト") || raw.Contains("特效") || raw.Contains("涙") || raw.Contains("泪") || raw.Contains("汗"))
                 return NaToonMaterialRole.Effect;
-            if (n.Contains("eye") || n.Contains("iris") || n.Contains("pupil") || n.Contains("highlight") || n.Contains("eyelash") ||
-                n.Contains("lash") || raw.Contains("目") || raw.Contains("瞳") || raw.Contains("まつ") || raw.Contains("眼") || raw.Contains("睫"))
+
+            if ((!isGlasses && !isBrow && n.Contains("eye")) ||
+                HasAnyToken(tokens, "lash", "lashes") || n.Contains("eyelash") ||
+                n.Contains("iris") || n.Contains("pupil") || (!isHairToken && n.Contains("highlight")) ||
+                raw.Contains("目") || raw.Contains("瞳") || raw.Contains("まつ") || raw.Contains("眼") || raw.Contains("睫"))
                 return NaToonMaterialRole.Eye;
-            if (n.Contains("face") || n.Contains("head") || n.Contains("cheek") || n.Contains("mouth") || n.Contains("brow") ||
-                n.Contains("kao") || raw.Contains("顔") || raw.Contains("かお") || raw.Contains("脸") || raw.Contains("面"))
+
+            if (hasFaceToken)
                 return NaToonMaterialRole.Face;
-            if (n.Contains("hair") || n.Contains("bang") || n.Contains("ahoge") || n.Contains("ponytail") || n.Contains("twin") ||
-                n.Contains("kami") || raw.Contains("髪") || raw.Contains("かみ") || raw.Contains("发") || raw.Contains("刘海"))
+
+            if (isHairToken)
                 return NaToonMaterialRole.Hair;
-            if (n.Contains("body") || n.Contains("skin") || n.Contains("leg") || n.Contains("hand") || n.Contains("arm") ||
-                n.Contains("hada") || n.Contains("karada") || raw.Contains("体") || raw.Contains("肌") || raw.Contains("からだ") || raw.Contains("肤") || raw.Contains("身"))
-                return NaToonMaterialRole.Skin;
-            if (n.Contains("metal") || n.Contains("shoe") || n.Contains("boot") || n.Contains("buckle") || n.Contains("zip") ||
-                n.Contains("leather") || n.Contains("belt") || n.Contains("glass") || n.Contains("acc") || n.Contains("jewelry") || n.Contains("armor") ||
+
+            if (isGlasses || n.Contains("metal") || n.Contains("shoe") || n.Contains("boot") || n.Contains("buckle") ||
+                n.Contains("leather") || n.Contains("belt") || n.Contains("jewelry") || n.Contains("armor") ||
+                n.Contains("zipper") || n.Contains("accessor") ||
+                HasAnyToken(tokens, "zip", "acc") ||
                 raw.Contains("靴") || raw.Contains("鞋") || raw.Contains("金属") || raw.Contains("金具") || raw.Contains("革") || raw.Contains("アクセ"))
                 return NaToonMaterialRole.MetalHard;
+
+            if (n.Contains("skin") || n.Contains("hada") || n.Contains("karada") ||
+                HasAnyToken(tokens, "body", "leg", "legs", "hand", "hands", "arm", "arms") ||
+                raw.Contains("体") || raw.Contains("肌") || raw.Contains("からだ") || raw.Contains("肤") || raw.Contains("身"))
+                return NaToonMaterialRole.Skin;
+
             return NaToonMaterialRole.Cloth;
+        }
+
+        private static List<string> TokenizeAsciiWords(string raw)
+        {
+            var tokens = new List<string>(8);
+            if (string.IsNullOrEmpty(raw)) return tokens;
+            int start = -1;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char c = raw[i];
+                bool isAsciiLetter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                if (!isAsciiLetter)
+                {
+                    if (start >= 0) { tokens.Add(raw.Substring(start, i - start).ToLowerInvariant()); start = -1; }
+                    continue;
+                }
+                if (start < 0)
+                {
+                    start = i;
+                }
+                else if (c >= 'A' && c <= 'Z')
+                {
+                    char prev = raw[i - 1];
+                    bool prevLower = prev >= 'a' && prev <= 'z';
+                    bool nextLower = (i + 1 < raw.Length) && raw[i + 1] >= 'a' && raw[i + 1] <= 'z';
+                    if (prevLower || (prev >= 'A' && prev <= 'Z' && nextLower))
+                    {
+                        tokens.Add(raw.Substring(start, i - start).ToLowerInvariant());
+                        start = i;
+                    }
+                }
+            }
+            if (start >= 0) tokens.Add(raw.Substring(start).ToLowerInvariant());
+            return tokens;
+        }
+
+        private static bool HasAnyToken(List<string> tokens, params string[] candidates)
+        {
+            for (int i = 0; i < tokens.Count; i++)
+            {
+                string t = tokens[i];
+                for (int j = 0; j < candidates.Length; j++)
+                {
+                    if (t == candidates[j]) return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Distinguishes animal tails (e.g., Tail, FoxTail, CatTail) from hair tails (Ponytail, Twintail, Pigtail, SideTail).
+        /// </summary>
+        public static bool IsNonHairTailName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string n = name.ToLowerInvariant();
+            if (!n.Contains("tail")) return false;
+            string compact = n.Replace("_", "").Replace("-", "").Replace(" ", "");
+            return !(compact.Contains("ponytail") || compact.Contains("twintail") || compact.Contains("pigtail") ||
+                     compact.Contains("sidetail") || compact.Contains("hair") || name.Contains("髪") || name.Contains("发"));
+        }
+
+        /// <summary>
+        /// Shared Hair-renderer classifier used by Avatar conversion, Health Check, and Hair Normal Baker.
+        /// </summary>
+        public static bool IsHairRenderer(Renderer renderer)
+        {
+            if (renderer == null) return false;
+            if (IsNonHairTailName(renderer.name)) return false;
+            var mats = renderer.sharedMaterials;
+            if (mats == null) return false;
+            for (int i = 0; i < mats.Length; i++)
+            {
+                Material m = mats[i];
+                if (m == null) continue;
+                if (DetectRole(m) == NaToonMaterialRole.Hair ||
+                    (m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") > 0.5f))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static void ApplyStylePreset(
@@ -247,7 +349,8 @@ namespace lilToon
             float blushStr = isFace ? 0.26f : 0.30f;
             float blushPow = 2.6f;
 
-            bool useColoredOutline = enableOutlineOverride ?? !isEye;
+            bool shaderHasOutline = mat.shader != null && mat.shader.name.Contains("Outline");
+            bool useColoredOutline = enableOutlineOverride ?? (!isEye && shaderHasOutline);
             float olAlbedoTint = 0.86f;
             float olDarken = isFace ? 0.52f : (isSkin ? 0.48f : 0.38f);
             float olSat = 0.60f;
@@ -647,7 +750,7 @@ namespace lilToon
             Shader target = Shader.Find(targetName);
             if (target == null) return false;
 
-            int savedQueue = mat.renderQueue;
+            int savedQueue = lilMaterialUtils.GetTrueRenderQueue(mat);
             if (recordUndo) Undo.RecordObject(mat, "Switch NaToon Material To Outline Shader");
             mat.shader = target;
             mat.renderQueue = savedQueue;

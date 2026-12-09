@@ -1,7 +1,7 @@
 //------------------------------------------------------------------------------------------------------------------------------
 // NaToon Per-Character Gran Turismo (Uchimura) Highlight-Preserving Tonemap (na_tonemap.hlsl)
-//   - Applied in ForwardBase BEFORE_BLEND_EMISSION so diffuse/GI/multi-light/specular highlights roll off smoothly without clipping
-//     to chalky white, while self-emission (eyes, glowing trims) stays HDR to trigger world Bloom!
+//   - Applied in ForwardBase BEFORE_EMISSION_1ST so diffuse/GI/multi-light/specular highlights roll off smoothly without clipping
+//     to chalky white, while 1st/2nd self-emission (eyes, glowing trims) stays HDR to trigger world Bloom!
 //   - Blends per-channel GT filmic curve with chroma-preserving peak-ratio GT curve via _NaGTSatProtect so vivid anime pastels stay pure.
 //   - Defaults OFF (_NaUseGTTonemap = 0) so characters in worlds with strong post-processing never suffer double-tonemapping.
 //------------------------------------------------------------------------------------------------------------------------------

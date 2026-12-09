@@ -108,8 +108,10 @@ void naApplyFusionShadowRamp(inout lilFragData fd, float giActive, float3 giL0, 
     float litFactor = saturate(halfLambert);
 
     // Backface optional shadow consistency
-    float bfFactor = (fd.facing < 0.0) ? (1.0 - saturate(_BackfaceForceShadow)) : 1.0;
-    litFactor *= bfFactor;
+    #if defined(LIL_FEATURE_SHADOW)
+        float bfFactor = (fd.facing < 0.0) ? (1.0 - saturate(_BackfaceForceShadow)) : 1.0;
+        litFactor *= bfFactor;
+    #endif
 
     float center = saturate(0.5 - _NaRampShift);
     float litMask = litFactor;
@@ -155,17 +157,18 @@ void naApplyFusionShadowRamp(inout lilFragData fd, float giActive, float3 giL0, 
         float3 texRamp = LIL_SAMPLE_2D_LOD(_NaRampTex, lil_sampler_linear_clamp, float2(sampleU, 0.5), 0).rgb;
         texRamp = lerp(texRamp * (1.0 - darkCrush), texRamp, litMask);
         float effDepth = saturate(lerp(effContrast * (1.0 - faceProt * 0.35), max(effContrast, 1.0), darkCrush));
-        rampMult = lerp(float3(1.0, 1.0, 1.0), texRamp * lerp(float3(1.0, 1.0, 1.0), effShadowTint, 0.25), effDepth);
+        rampMult = lerp(float3(1.0, 1.0, 1.0), texRamp * lerp(float3(1.0, 1.0, 1.0), effShadowTint, 0.25 * (1.0 - litMask)), effDepth);
     }
 
     // Purify shadow albedo chroma so shadow side never goes muddy grey
     float3 purifiedAlbedo = naRampPurifyAlbedo(fd.albedo, _NaRampShadowSat * (1.0 - faceProt * 0.45) * (1.0 - mono));
     float3 baseAlbedo = lerp(purifiedAlbedo, fd.albedo, litMask);
 
-    // Respect stock lighting & _LightMaxLimit (preserving additive vertex/point lights already in fd.addLightColor)
+    // Respect stock lighting & _LightMaxLimit (lil_pass_forward_normal already added fd.addLightColor into fd.lightColor before BEFORE_RIMSHADE)
     float3 safeLight = naIsFinite3(fd.lightColor) ? max(fd.lightColor, 0.0) : float3(1.0, 1.0, 1.0);
     float3 safeAddLight = naIsFinite3(fd.addLightColor) ? max(fd.addLightColor, 0.0) : float3(0.0, 0.0, 0.0);
-    float3 targetCol = baseAlbedo * rampMult * safeLight + fd.albedo * safeAddLight;
+    float3 safeMainLight = max(safeLight - safeAddLight, 0.0);
+    float3 targetCol = baseAlbedo * rampMult * safeMainLight + fd.albedo * safeAddLight;
     targetCol = min(targetCol, fd.albedo * _LightMaxLimit);
 
     // Preserve stock lilToon unlit 2nd/3rd decal layers (matches lil_pass_forward_normal.hlsl:463-468)

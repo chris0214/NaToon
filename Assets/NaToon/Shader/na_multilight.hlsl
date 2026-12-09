@@ -269,14 +269,16 @@ void naApplyMultiLightForwardAdd(inout lilFragData fd, float addDistAtten, float
     if (naIsFinite3(outCol))
     {
         fd.col.rgb = max(outCol, 0.0);
-        // Propagate soft-knee & shadow-masked light color so downstream GGX / Metal / Stockings specular obeys local shadows!
+        // Propagate soft-knee & shadow-masked light color so downstream GGX / Metal / Stockings / stock lilReflection specular obeys local shadows once!
         fd.lightColor = max(effLightCol * effShadow * unlitKeep, 0.0);
         fd.shadowmix = saturate(diffFactor * effShadow);
+        fd.attenuation = 1.0;
     }
     else
     {
         fd.col.rgb = float3(0.0, 0.0, 0.0);
         fd.lightColor = float3(0.0, 0.0, 0.0);
+        fd.attenuation = 1.0;
     }
 }
 #endif

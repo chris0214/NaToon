@@ -1,7 +1,8 @@
 #if UNITY_EDITOR
+using System;
 using System.Collections.Generic;
 using System.Linq;
-using NaToon.WorldGI;
+using System.Reflection;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -42,6 +43,19 @@ namespace lilToon
         private bool _foldWorldGI = false;
 
         private string _statusNotice = "";
+
+        // Cached Health Check & Optional WorldGI scene refs (avoid scanning every AnimationClip & scene object on every OnGUI event!)
+        private AvatarHealthCheckReport _cachedHealthReport;
+        private GameObject _cachedHealthAvatar;
+        private double _cachedHealthTime = -100.0;
+        private bool _healthCacheDirty = true;
+
+        private static bool s_WorldGITypesResolved;
+        private static Type s_ProbeType, s_VolSimType, s_WorldFbType;
+        private static MethodInfo s_ProbeForceCapture, s_VolSimSyncNow, s_WorldFbSyncNow;
+        private Behaviour _cachedProbe, _cachedVolSim, _cachedWorldFb;
+        private double _cachedWorldGITime = -100.0;
+        private bool _worldGICacheDirty = true;
 
         private static readonly string[] RampModeLabels =
         {
@@ -90,12 +104,17 @@ namespace lilToon
             EnsureSceneViewDepthTexture();
             SceneView.duringSceneGui += OnSceneGUIHook;
             EditorSceneManager.sceneOpened += OnSceneOpened;
+            EditorApplication.hierarchyChanged += OnHierarchyChanged;
+            Undo.undoRedoPerformed += OnUndoRedoPerformed;
+            InvalidateCaches();
         }
 
         private void OnDisable()
         {
             SceneView.duringSceneGui -= OnSceneGUIHook;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
+            EditorApplication.hierarchyChanged -= OnHierarchyChanged;
+            Undo.undoRedoPerformed -= OnUndoRedoPerformed;
             if (_rampPreviewTex != null)
             {
                 DestroyImmediate(_rampPreviewTex);
@@ -107,8 +126,26 @@ namespace lilToon
         {
             _targetAvatar = null;
             _statusNotice = "";
+            InvalidateCaches();
             AutoBindAvatar();
             Repaint();
+        }
+
+        private void OnHierarchyChanged()
+        {
+            _worldGICacheDirty = true;
+            _healthCacheDirty = true;
+        }
+
+        private void OnUndoRedoPerformed()
+        {
+            _healthCacheDirty = true;
+        }
+
+        private void InvalidateCaches()
+        {
+            _healthCacheDirty = true;
+            _worldGICacheDirty = true;
         }
 
         private static void OnSceneGUIHook(SceneView sv)
@@ -275,7 +312,7 @@ namespace lilToon
 
             if (allMats.Count > 0 && targetBodyRef != null)
             {
-                if (showHealthThisFrame) DrawHealthCheckCard(allMats, allHairMats, allFaceMats);
+                if (showHealthThisFrame) DrawHealthCheckCard(allMats, allHairMats, allFaceMats, isCustomScope);
 
                 // Flat 1-level parameter sections (automatically scoped to either whole avatar or user-selected material chips!)
                 DrawMultiLightAndGISection(targetMats, targetFaceMats, targetBodyRef, isCustomScope);
@@ -505,21 +542,25 @@ namespace lilToon
 
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentLight);
 
-            bool mlSynced = activeMats.Where(m => m.shader != null && !m.shader.name.Contains("OnePassTransparent"))
-                .All(m => GetF(m, "_BlendOpFA", 0f) < 0.5f && GetF(m, "_OutlineBlendOpFA", 0f) < 0.5f);
+            var mlEnabledMats = activeMats.Where(m => m.shader != null && !m.shader.name.Contains("OnePassTransparent") && GetF(m, "_NaUseMultiLight", 0f) > 0.5f).ToList();
+            bool mlSynced = mlEnabledMats.All(m =>
+                GetF(m, "_BlendOpFA", 0f) < 0.5f &&
+                (!m.shader.name.Contains("Outline") || GetF(m, "_OutlineBlendOpFA", 0f) < 0.5f));
             bool mlOn = mlAnyOn && mlSynced;
             EditorGUI.BeginChangeCheck();
             mlOn = EditorGUILayout.Toggle("开启实时多光源 (Add 柔叠加)", mlOn);
             if (EditorGUI.EndChangeCheck())
             {
                 foreach (var m in activeMats) NaToonStylePresets.ApplyMultiLightBlendMode(m, mlOn, recordUndo: true);
+                _healthCacheDirty = true;
                 SceneView.RepaintAll();
             }
             if (mlAnyOn && !mlSynced)
             {
-                if (NaToonEditorUI.DrawAccentButton("修复：同步全角色多光源 Add 混合", NaToonEditorUI.AccentWarn, 20f))
+                if (NaToonEditorUI.DrawAccentButton("修复：同步已启用材质的多光源 Add 混合", NaToonEditorUI.AccentWarn, 20f))
                 {
-                    foreach (var m in activeMats) NaToonStylePresets.ApplyMultiLightBlendMode(m, true, recordUndo: true);
+                    foreach (var m in mlEnabledMats) NaToonStylePresets.ApplyMultiLightBlendMode(m, true, recordUndo: true);
+                    _healthCacheDirty = true;
                     SceneView.RepaintAll();
                 }
             }
@@ -799,8 +840,8 @@ namespace lilToon
                 var bodyOnly = activeMats.Where(m => !faceMats.Contains(m)).ToList();
                 if (bodyOnly.Count > 0)
                 {
-                    DrawSyncedColor("全身边缘光色调 (HDR)", bodyRef, bodyOnly, "_NaSSRimColor", new Color(1f, 0.98f, 0.95f, 0.78f), true, "Edit Body Rim Color");
-                    DrawSyncedSlider("全身边缘光宽度 (px)", bodyRef, bodyOnly, "_NaSSRimWidth", 0f, 8f, 2.4f, "Edit Body Rim Width");
+                    DrawSyncedColor("全身边缘光色调 (HDR)", bodyOnly[0], bodyOnly, "_NaSSRimColor", new Color(1f, 0.98f, 0.95f, 0.78f), true, "Edit Body Rim Color");
+                    DrawSyncedSlider("全身边缘光宽度 (px)", bodyOnly[0], bodyOnly, "_NaSSRimWidth", 0f, 8f, 2.4f, "Edit Body Rim Width");
                 }
                 if (faceMats.Count > 0)
                 {
@@ -952,14 +993,20 @@ namespace lilToon
                 return;
 
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentHair);
+            int expectedRef = NaToonAvatarHealthCheck.ResolveExpectedHairStencilRef(allFaceMats, allHairMats);
+            bool IsFaceStencilBad(Material f) =>
+                NaToonAvatarHealthCheck.IsStencilHairShadowFaceCandidate(f, expectedRef) && (
+                    Mathf.RoundToInt(GetF(f, "_StencilRef", 0f)) != expectedRef ||
+                    Mathf.RoundToInt(GetF(f, "_StencilComp", 0f)) != (int)CompareFunction.Always ||
+                    Mathf.RoundToInt(GetF(f, "_StencilPass", 0f)) != (int)StencilOp.Replace);
             if (hairMats.Count == 0)
             {
                 if (isCustomScope && faceMats.Count > 0 && allHairMats.Count > 0)
                 {
-                    bool faceBad = faceMats.Any(f => Mathf.RoundToInt(GetF(f, "_StencilRef", 0f)) != 86);
+                    bool faceBad = faceMats.Any(IsFaceStencilBad);
                     string hint = faceBad
-                        ? "当前仅选中脸部且 Stencil Ref 非 86，请切回「全部」或同时选头发+脸部以一键配对。"
-                        : "当前仅选中脸部（Stencil 86 已就绪）；如需调刘海阴影偏移请选头发材质或切回「全部」。";
+                        ? $"当前仅选中脸部且 Stencil {expectedRef} 未完整配置，请切回「全部」或同时选头发+脸部以一键配对。"
+                        : $"当前仅选中脸部（Stencil {expectedRef} 已就绪）；如需调刘海阴影偏移请选头发材质或切回「全部」。";
                     EditorGUILayout.LabelField(hint, NaToonEditorUI.MiniMutedStyle);
                 }
                 else
@@ -971,18 +1018,19 @@ namespace lilToon
             }
 
             Material hm = hairMats[0];
-            bool anyFaceMismatch = faceMats.Any(f => Mathf.RoundToInt(GetF(f, "_StencilRef", 0f)) != 86);
-            bool anyHairMismatch = hairMats.Any(h => GetF(h, "_NaUseHairShadow", 0f) > 0.5f && Mathf.RoundToInt(GetF(h, "_NaHairShadowStencilRef", 86f)) != 86);
-            bool globalFaceMismatch = allFaceMats.Any(f => Mathf.RoundToInt(GetF(f, "_StencilRef", 0f)) != 86);
+            bool anyFaceMismatch = faceMats.Any(IsFaceStencilBad);
+            bool anyHairMismatch = hairMats.Any(h => GetF(h, "_NaUseHairShadow", 0f) > 0.5f && Mathf.RoundToInt(GetF(h, "_NaHairShadowStencilRef", expectedRef)) != expectedRef);
+            bool globalFaceMismatch = allFaceMats.Any(IsFaceStencilBad);
 
             if (faceMats.Count > 0 && (anyFaceMismatch || anyHairMismatch))
             {
-                if (NaToonEditorUI.DrawAccentButton("一键配对脸部 Stencil 86 + 刘海投影", NaToonEditorUI.AccentWarn, 20f))
+                if (NaToonEditorUI.DrawAccentButton($"一键配对脸部 Stencil {expectedRef} + 刘海投影", NaToonEditorUI.AccentWarn, 20f))
                 {
                     foreach (var fm in faceMats)
                     {
-                        Undo.RecordObject(fm, "Set Face Stencil 86");
-                        SetF(fm, "_StencilRef", 86f);
+                        if (!NaToonAvatarHealthCheck.IsStencilHairShadowFaceCandidate(fm, expectedRef)) continue;
+                        Undo.RecordObject(fm, "Set Face Hair Shadow Stencil");
+                        SetF(fm, "_StencilRef", expectedRef);
                         SetF(fm, "_StencilComp", (float)CompareFunction.Always);
                         SetF(fm, "_StencilPass", (float)StencilOp.Replace);
                         SetF(fm, "_NaUseHairShadow", 0f);
@@ -990,11 +1038,12 @@ namespace lilToon
                     }
                     foreach (var h in hairMats)
                     {
-                        Undo.RecordObject(h, "Set Hair Shadow Stencil 86");
-                        SetF(h, "_NaHairShadowStencilRef", 86f);
+                        Undo.RecordObject(h, "Set Hair Shadow Stencil");
+                        SetF(h, "_NaHairShadowStencilRef", expectedRef);
                         SetF(h, "_NaUseHairShadow", 1f);
                         EditorUtility.SetDirty(h);
                     }
+                    _healthCacheDirty = true;
                     SceneView.RepaintAll();
                 }
             }
@@ -1197,11 +1246,46 @@ namespace lilToon
             NaToonEditorUI.EndCard();
         }
 
+        private static void EnsureWorldGITypesResolved()
+        {
+            if (s_WorldGITypesResolved) return;
+            s_WorldGITypesResolved = true;
+            s_ProbeType = Type.GetType("NaToon.WorldGI.NaGIRealtimeProbe, NaToon.WorldGI");
+            s_VolSimType = Type.GetType("NaToon.WorldGI.NaGIVolumeSimulator, NaToon.WorldGI");
+            s_WorldFbType = Type.GetType("NaToon.WorldGI.NaGIAvatarWorldFeedback, NaToon.WorldGI");
+            if (s_ProbeType != null) s_ProbeForceCapture = s_ProbeType.GetMethod("ForceCaptureNow", BindingFlags.Public | BindingFlags.Instance);
+            if (s_VolSimType != null) s_VolSimSyncNow = s_VolSimType.GetMethod("SyncNow", BindingFlags.Public | BindingFlags.Instance);
+            if (s_WorldFbType != null) s_WorldFbSyncNow = s_WorldFbType.GetMethod("SyncNow", BindingFlags.Public | BindingFlags.Instance);
+        }
+
+        private void RefreshWorldGICacheIfNeeded()
+        {
+            EnsureWorldGITypesResolved();
+            if (s_ProbeType == null && s_VolSimType == null && s_WorldFbType == null)
+            {
+                _cachedProbe = null;
+                _cachedVolSim = null;
+                _cachedWorldFb = null;
+                return;
+            }
+
+            double now = EditorApplication.timeSinceStartup;
+            if (!_worldGICacheDirty && (now - _cachedWorldGITime) < 1.5) return;
+            if (Event.current != null && Event.current.type != EventType.Layout && _cachedWorldGITime > 0) return;
+
+            _cachedProbe = s_ProbeType != null ? FindObjectOfType(s_ProbeType, true) as Behaviour : null;
+            _cachedVolSim = s_VolSimType != null ? FindObjectOfType(s_VolSimType, true) as Behaviour : null;
+            _cachedWorldFb = s_WorldFbType != null ? FindObjectOfType(s_WorldFbType, true) as Behaviour : null;
+            _cachedWorldGITime = now;
+            _worldGICacheDirty = false;
+        }
+
         private void DrawOptionalWorldGISection()
         {
-            var probe = FindObjectOfType<NaGIRealtimeProbe>(true);
-            var volSim = FindObjectOfType<NaGIVolumeSimulator>(true);
-            var worldFb = FindObjectOfType<NaGIAvatarWorldFeedback>(true);
+            RefreshWorldGICacheIfNeeded();
+            var probe = _cachedProbe;
+            var volSim = _cachedVolSim;
+            var worldFb = _cachedWorldFb;
             if (probe == null && volSim == null && worldFb == null) return;
 
             bool anyOn = (probe != null && probe.enabled) || (volSim != null && volSim.enabled) || (worldFb != null && worldFb.enabled);
@@ -1217,7 +1301,7 @@ namespace lilToon
                 {
                     Undo.RecordObject(probe, "Toggle NaGI Probe");
                     probe.enabled = next;
-                    if (next) probe.ForceCaptureNow(instant: true);
+                    if (next && s_ProbeForceCapture != null) s_ProbeForceCapture.Invoke(probe, new object[] { true });
                     SceneView.RepaintAll();
                 }
             }
@@ -1229,7 +1313,7 @@ namespace lilToon
                 {
                     Undo.RecordObject(volSim, "Toggle NaGI Volume Sim");
                     volSim.enabled = next;
-                    if (next) volSim.SyncNow();
+                    if (next && s_VolSimSyncNow != null) s_VolSimSyncNow.Invoke(volSim, null);
                     SceneView.RepaintAll();
                 }
             }
@@ -1241,7 +1325,7 @@ namespace lilToon
                 {
                     Undo.RecordObject(worldFb, "Toggle NaGI World Feedback");
                     worldFb.enabled = next;
-                    if (next) worldFb.SyncNow();
+                    if (next && s_WorldFbSyncNow != null) s_WorldFbSyncNow.Invoke(worldFb, null);
                     SceneView.RepaintAll();
                 }
             }
@@ -1255,13 +1339,22 @@ namespace lilToon
             List<Material> faceMats)
             => NaToonAvatarHealthCheck.RunAvatarHealthCheck(avatarRoot, allMats, hairMats, faceMats);
 
-        private void DrawHealthCheckCard(List<Material> allMats, List<Material> hairMats, List<Material> faceMats)
+        private void DrawHealthCheckCard(List<Material> allMats, List<Material> hairMats, List<Material> faceMats, bool isCustomScope)
         {
-            AvatarHealthCheckReport rpt = NaToonAvatarHealthCheck.RunAvatarHealthCheck(_targetAvatar, allMats, hairMats, faceMats);
+            double now = EditorApplication.timeSinceStartup;
+            bool shouldRefresh = _cachedHealthReport == null || _healthCacheDirty || _cachedHealthAvatar != _targetAvatar || (now - _cachedHealthTime) > 1.5;
+            if (shouldRefresh && (Event.current == null || Event.current.type == EventType.Layout || _cachedHealthReport == null))
+            {
+                _cachedHealthReport = NaToonAvatarHealthCheck.RunAvatarHealthCheck(_targetAvatar, allMats, hairMats, faceMats);
+                _cachedHealthAvatar = _targetAvatar;
+                _cachedHealthTime = now;
+                _healthCacheDirty = false;
+            }
+            AvatarHealthCheckReport rpt = _cachedHealthReport;
             int fixable = rpt.FixableIssueCategoryCount;
 
             NaToonEditorUI.BeginCard(fixable == 0 ? NaToonEditorUI.AccentOk : NaToonEditorUI.AccentWarn);
-            if (_selectedScopeMats.Count > 0)
+            if (isCustomScope)
             {
                 EditorGUILayout.LabelField("提示：上传体检与一键修复面向整个角色所有材质。", NaToonEditorUI.MiniMutedStyle);
             }
@@ -1271,14 +1364,15 @@ namespace lilToon
             }
             else
             {
+                int expRef = rpt.ExpectedHairStencilRef > 0 ? rpt.ExpectedHairStencilRef : 86;
                 var lines = new List<string>();
                 if (rpt.MultiLightDesyncMats.Count > 0) lines.Add($"• 多光源未同步 Add（{rpt.MultiLightDesyncMats.Count} 个）");
                 if (rpt.OutlineMismatchMats.Count > 0) lines.Add($"• 描边未切带描边 Shader（{rpt.OutlineMismatchMats.Count} 个）");
                 if (rpt.BadFaceStencilMats.Count > 0 || rpt.BadHairStencilMats.Count > 0)
                 {
                     string detail = (rpt.BadFaceStencilMats.Count > 0 && rpt.BadHairStencilMats.Count > 0)
-                        ? "脸部与头发 Stencil 86 均未配对"
-                        : (rpt.BadFaceStencilMats.Count > 0 ? "脸部 Stencil 86 未配对" : $"头发刘海影 Stencil Ref 非 86（{rpt.BadHairStencilMats.Count} 个）");
+                        ? $"脸部与头发 Stencil {expRef} 均未配对"
+                        : (rpt.BadFaceStencilMats.Count > 0 ? $"脸部 Stencil {expRef} 未配对" : $"头发刘海影 Stencil Ref 非 {expRef}（{rpt.BadHairStencilMats.Count} 个）");
                     lines.Add($"• {detail}");
                 }
                 if (rpt.ActiveFakeShadows.Count > 0) lines.Add($"• 残留旧版 FakeShadow（{rpt.ActiveFakeShadows.Count} 个）");
@@ -1288,12 +1382,19 @@ namespace lilToon
 
                 NaToonEditorUI.DrawCallout(string.Join("\n", lines), NaCalloutKind.Warning);
                 EditorGUILayout.Space(2);
+                EditorGUILayout.BeginHorizontal();
                 if (NaToonEditorUI.DrawAccentButton($"一键自动修复全部 {fixable} 项", NaToonEditorUI.AccentWarn, 23f))
                 {
                     NaToonAvatarHealthCheck.ApplyAllAutoFixes(_targetAvatar, rpt, hairMats);
+                    _healthCacheDirty = true;
                     SceneView.RepaintAll();
                     _statusNotice = $"已自动修复 {fixable} 项配置，保存场景即可上传。";
                 }
+                if (GUILayout.Button("重新检测", GUILayout.Width(68f), GUILayout.Height(23f)))
+                {
+                    _healthCacheDirty = true;
+                }
+                EditorGUILayout.EndHorizontal();
             }
             NaToonEditorUI.EndCard();
         }

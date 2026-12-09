@@ -14,7 +14,8 @@ float naEvaluateProceduralMetalDome(float3 normalVS, float scaleX)
 {
     float2 n = float2(normalVS.x * scaleX, normalVS.y);
     float upperSoftbox = smoothstep(0.08, 0.62, n.y) * smoothstep(1.05, 0.15, abs(n.x));
-    float horizonGlint = exp(-pow((n.y - 0.12) * 4.2, 2.0)) * 0.85;
+    float hGlint = (n.y - 0.12) * 4.2;
+    float horizonGlint = exp(-(hGlint * hGlint)) * 0.85;
     float sideRim = smoothstep(0.35, 0.92, abs(n.x)) * smoothstep(-0.35, 0.35, n.y) * 0.45;
     float lowerBounce = smoothstep(-0.15, -0.78, n.y) * 0.24;
     return saturate(max(max(upperSoftbox * 0.95, horizonGlint), sideRim) + lowerBounce);
@@ -28,10 +29,13 @@ void naApplyMetalMatCap(inout lilFragData fd, float giActive, float3 giDomColor,
     if (alphaMask <= 1e-4) return;
 
     float metalMask = saturate(_NaMetalStrength) * unlitKeep;
-    #if defined(LIL_FEATURE_MetallicGlossMap)
+    #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_MetallicGlossMap)
         if (_NaMetalUseMask > 0.001)
         {
-            float mapM = LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r * saturate(_Metallic + 0.001);
+            // When user leaves stock lilToon Reflection OFF (_Metallic == 0), still read _MetallicGlossMap.r directly
+            // since _NaMetalUseMask is an explicit opt-in mask for shared cloth+buckle materials.
+            float metalScale = (_Metallic > 0.001) ? saturate(_Metallic) : 1.0;
+            float mapM = LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r * metalScale;
             metalMask *= lerp(1.0, saturate(mapM), saturate(_NaMetalUseMask));
         }
     #endif

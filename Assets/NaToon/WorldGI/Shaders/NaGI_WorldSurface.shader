@@ -26,6 +26,7 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
             #pragma vertex vert
             #pragma fragment frag
             #pragma multi_compile_fwdbase
+            #pragma multi_compile_fog
             #pragma multi_compile_instancing
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
@@ -56,10 +57,11 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 float2 uv : TEXCOORD0;
                 float3 worldPos : TEXCOORD1;
                 float3 worldNormal : TEXCOORD2;
-                SHADOW_COORDS(3)
+                UNITY_SHADOW_COORDS(3)
                 #if defined(LIGHTMAP_ON)
                     float2 uvLM : TEXCOORD4;
                 #endif
+                UNITY_FOG_COORDS(5)
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -76,7 +78,8 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 #if defined(LIGHTMAP_ON)
                     o.uvLM = v.uv1.xy * unity_LightmapST.xy + unity_LightmapST.zw;
                 #endif
-                TRANSFER_SHADOW(o);
+                UNITY_TRANSFER_SHADOW(o, v.uv1);
+                UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
 
@@ -92,20 +95,33 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 float4 albedo = tex2D(_MainTex, i.uv) * _Color;
 
                 UNITY_LIGHT_ATTENUATION(atten, i, i.worldPos);
+                #if defined(HANDLE_SHADOWS_BLENDING_IN_GI)
+                    float bakedAtten = UnitySampleBakedOcclusion(i.uvLM, i.worldPos);
+                    float zDist = dot(_WorldSpaceCameraPos.xyz - i.worldPos, UNITY_MATRIX_V[2].xyz);
+                    float fadeDist = UnityComputeShadowFadeDistance(i.worldPos, zDist);
+                    atten = UnityMixRealtimeAndBakedShadows(atten, bakedAtten, UnityComputeShadowFade(fadeDist));
+                #endif
                 float shadow = lerp(1.0, atten, _ShadowStrength);
                 float ndotl = (lenSqL > 1e-8) ? (saturate(dot(N, L)) * shadow) : 0.0;
 
                 #if defined(LIGHTMAP_ON)
-                    float3 ambient = DecodeLightmap(UNITY_SAMPLE_TEX2D(unity_Lightmap, i.uvLM));
+                    float3 bakedLm = DecodeLightmap(UNITY_SAMPLE_TEX2D(unity_Lightmap, i.uvLM));
+                    #if defined(LIGHTMAP_SHADOW_MIXING) && !defined(SHADOWS_SHADOWMASK)
+                        // Subtractive mode: bakedLm already contains main directional sun; only subtract realtime occlusion downward!
+                        #if defined(SHADOWS_SCREEN)
+                            float3 estDirect = (lenSqL > 1e-8) ? max(_LightColor0.rgb * saturate(dot(N, L)), 0.0) : float3(0.0, 0.0, 0.0);
+                            float3 subShadow = min(bakedLm, max(bakedLm - estDirect, unity_ShadowColor.rgb));
+                            bakedLm = lerp(subShadow, bakedLm, shadow);
+                        #endif
+                        float3 totalIrradiance = bakedLm;
+                    #else
+                        float3 totalIrradiance = bakedLm + _LightColor0.rgb * ndotl;
+                    #endif
                 #else
                     float3 ambient = ShadeSH9(float4(N, 1.0));
-                    // Guard against async Unity Editor startup before Bake Ambient Probe job completes
-                    if (dot(ambient, ambient) < 1e-6)
-                    {
-                        ambient = lerp(unity_AmbientGround.rgb, unity_AmbientSky.rgb, saturate(N.y * 0.5 + 0.5));
-                    }
+                    float3 totalIrradiance = ambient + _LightColor0.rgb * ndotl;
                 #endif
-                float3 lit = albedo.rgb * (ambient + _LightColor0.rgb * ndotl);
+                float3 lit = albedo.rgb * totalIrradiance;
 
                 // Phase 3: Analytic Avatar -> World Capsule AO + Reverse Costume Bounce!
                 float capAO;
@@ -114,9 +130,12 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
 
                 float aoMix = saturate((1.0 - capAO) * _AOReceive);
                 lit = lerp(lit, lit * _AOColor.rgb, aoMix);
-                lit += albedo.rgb * capBounce * _BounceReceive;
+                // Gate wall bounce by actual local illumination so walls never self-glow in pitch-black 0-light rooms!
+                float bounceGate = saturate(dot(max(totalIrradiance, 0.0), float3(0.2126, 0.7152, 0.0722)) * 2.5);
+                lit += albedo.rgb * capBounce * (_BounceReceive * bounceGate);
                 lit += _EmissionColor.rgb;
 
+                UNITY_APPLY_FOG(i.fogCoord, lit);
                 return float4(lit, 1.0);
             }
             ENDHLSL
@@ -134,6 +153,7 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
             #pragma vertex vertAdd
             #pragma fragment fragAdd
             #pragma multi_compile_fwdadd_fullshadows
+            #pragma multi_compile_fog
             #pragma multi_compile_instancing
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
@@ -151,6 +171,7 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 float4 vertex : POSITION;
                 float3 normal : NORMAL;
                 float2 uv : TEXCOORD0;
+                float2 uv1 : TEXCOORD1;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -160,7 +181,8 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 float2 uv : TEXCOORD0;
                 float3 worldPos : TEXCOORD1;
                 float3 worldNormal : TEXCOORD2;
-                LIGHTING_COORDS(3, 4)
+                UNITY_LIGHTING_COORDS(3, 4)
+                UNITY_FOG_COORDS(5)
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -174,7 +196,8 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 o.uv = TRANSFORM_TEX(v.uv, _MainTex);
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
-                TRANSFER_VERTEX_TO_FRAGMENT(o);
+                UNITY_TRANSFER_LIGHTING(o, v.uv1);
+                UNITY_TRANSFER_FOG(o, o.pos);
                 return o;
             }
 
@@ -187,7 +210,7 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 float lenSqL = dot(rawL, rawL);
                 float3 L = (lenSqL > 1e-8) ? (rawL * rsqrt(lenSqL)) : float3(0.0, 1.0, 0.0);
                 float4 albedo = tex2D(_MainTex, i.uv) * _Color;
-                float atten = LIGHT_ATTENUATION(i);
+                UNITY_LIGHT_ATTENUATION(atten, i, i.worldPos);
                 float ndotl = (lenSqL > 1e-8) ? (saturate(dot(N, L)) * atten) : 0.0;
                 float3 addLit = albedo.rgb * _LightColor0.rgb * ndotl;
 
@@ -198,6 +221,7 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 float aoMix = saturate((1.0 - capAO) * _AOReceive);
                 addLit = lerp(addLit, addLit * _AOColor.rgb, aoMix);
 
+                UNITY_APPLY_FOG_COLOR(i.fogCoord, addLit, fixed4(0.0, 0.0, 0.0, 0.0));
                 return float4(addLit, 1.0);
             }
             ENDHLSL

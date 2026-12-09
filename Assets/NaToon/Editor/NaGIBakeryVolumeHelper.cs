@@ -26,7 +26,7 @@ namespace lilToon
                 $"• VRChat Worlds SDK / UdonSharp：{(hasUdon ? "已安装" : "未安装（普通角色工程无需安装；在世界工程导入 SDK3 后即可启用 Udon 联动）")}\n\n" +
                 $"提示：\n" +
                 $"1. 在你自己的 VRChat 世界工程中安装 Bakery + VRC Light Volumes v3 后，NaToon 角色无需任何配置即可原生逐像素读取 3D 体积光与 128 动态多光源；\n" +
-                $"2. 可选将 Assets/NaToon/WorldGI/UdonSharp/NaGIWorldManager_Udon.cs 挂进世界，搭配 Shader「NaToon/World/NaGI ProbeToSH (CustomRenderTexture)」驱动双缓冲 CRT，即可开启实时画面反弹 + 角色双脚接触软影。";
+                $"2. 可选在世界工程中通过 .unitypackage 导入至 Assets/，并将 Assets/NaToon/WorldGI/UdonSharp/NaGIWorldManager_Udon.cs 挂进世界，搭配 Shader「NaToon/World/NaGI ProbeToSH (CustomRenderTexture)」驱动双缓冲 CRT，即可开启实时画面反弹 + 角色双脚接触软影。";
 
             EditorUtility.DisplayDialog("NaToon 世界全局光环境检查", msg, "知道了");
             Debug.Log("[NaGI-Check]\n" + msg);
@@ -42,6 +42,13 @@ namespace lilToon
                 return;
             }
 
+            string srcPath = AssetDatabase.GetAssetPath(src)?.Replace('\\', '/') ?? "";
+            if (string.IsNullOrEmpty(srcPath) || !srcPath.StartsWith("Assets/", System.StringComparison.OrdinalIgnoreCase))
+            {
+                EditorUtility.DisplayDialog("NaGI Bakery 后处理已中止", "所选 Texture3D 不是位于 Assets/ 目录下的可写项目资产（可能是内置/内存贴图或只读 Packages 资产），请先将其复制到 Assets/ 内再重试。", "确定");
+                return;
+            }
+
             string errMsg;
             Texture3D dst = PurifySingleBandBakeryL0Texture3D(src, out errMsg);
             if (dst == null)
@@ -50,8 +57,9 @@ namespace lilToon
                 return;
             }
 
-            string srcPath = AssetDatabase.GetAssetPath(src);
-            string rawDstPath = Path.Combine(Path.GetDirectoryName(srcPath) ?? "Assets", Path.GetFileNameWithoutExtension(srcPath) + "_NaAnime.asset").Replace('\\', '/');
+            string srcDir = Path.GetDirectoryName(srcPath)?.Replace('\\', '/');
+            if (string.IsNullOrEmpty(srcDir)) srcDir = "Assets";
+            string rawDstPath = $"{srcDir}/{Path.GetFileNameWithoutExtension(srcPath)}_NaAnime.asset";
             string dstPath = AssetDatabase.GenerateUniqueAssetPath(rawDstPath);
             AssetDatabase.CreateAsset(dst, dstPath);
             AssetDatabase.SaveAssets();
@@ -87,7 +95,16 @@ namespace lilToon
             }
 
             int w = src.width, h = src.height, d = src.depth;
-            Color[] pixels = src.GetPixels();
+            Color[] pixels;
+            try
+            {
+                pixels = src.GetPixels();
+            }
+            catch (UnityException ex)
+            {
+                errorMessage = $"无法读取 Texture3D 像素（格式「{src.format}」可能为压缩格式不支持 GetPixels）：{ex.Message}";
+                return null;
+            }
 
             // Safety guard: scan ALL voxels before modifying. Genuine L0 irradiance is strictly non-negative;
             // negative RGB values indicate L1 SH coefficients or a packed VRCLV v3 multi-island atlas!

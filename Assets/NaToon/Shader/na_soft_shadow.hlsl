@@ -551,7 +551,7 @@ float naResolveForwardBaseWorldShadow(float2 uv1, float3 positionWS, float baseA
 //     so uniform LPPV occlusion during Distance Shadowmask partial fade or regular Shadowmask NEVER produces a false coral band!)
 //   - Shadow saturation purification (_NaCastShadowSatPurify) so cast shadows stay luminous and never muddy grey!
 //------------------------------------------------------------------------------------------------------------------------------
-#if !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
+#if defined(LIL_BRP) && !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
 void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep)
 {
     if (softCastAtten >= 0.999 || unlitKeep <= 0.001)
@@ -689,6 +689,8 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         }
     #endif
 }
+#else
+void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep) {}
 #endif
 
 #endif // NATOON_SOFT_SHADOW_INCLUDED

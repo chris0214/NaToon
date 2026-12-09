@@ -42,8 +42,8 @@ float naEvalShoeContactAO(float3 worldPos, float3 N, float3 heel, float3 toe, fl
 
     // Height attenuation: strong when sole touches floor, smoothly vanishes as foot lifts 0.35m+ off ground
     float liftFade = exp(-vertDist * 5.2);
-    // Only darken upward-facing floor/step surfaces beneath the sole
-    float upMask = saturate(N.y * 1.15) * step(-0.04, delta.y + 0.08);
+    // Only darken upward-facing floor/step surfaces beneath the sole (smooth fade above sole prevents hard 12cm step cliff)
+    float upMask = saturate(N.y * 1.15) * smoothstep(-0.08, 0.01, delta.y);
 
     return saturate((coreShadow * 0.78 + softPenumbra * 0.22) * liftFade * upMask);
 }

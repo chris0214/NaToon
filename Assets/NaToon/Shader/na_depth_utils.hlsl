@@ -76,8 +76,8 @@ float naGetUnlitDecalMask(float4 naDecal2nd, float4 naDecal3rd)
 float naGetShadowExclusionWeight(float2 uvMain)
 {
     #if defined(LIL_FEATURE_SHADOW) && !defined(LIL_LITE) && !defined(LIL_GEM) && !defined(LIL_OUTLINE)
-        if (!_UseShadow) return 0.0;
-        float w = saturate(_ShadowColor.a);
+        if (!_UseShadow || _ShadowStrength <= 0.001) return 0.0;
+        float w = 1.0;
         #if defined(LIL_FEATURE_ShadowStrengthMask)
             float4 naSsm = LIL_SAMPLE_2D(_ShadowStrengthMask, lil_sampler_linear_repeat, uvMain);
             if (_ShadowMaskType == 0)      w *= saturate(naSsm.r);
