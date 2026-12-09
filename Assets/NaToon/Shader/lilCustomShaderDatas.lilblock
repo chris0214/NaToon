@@ -1,0 +1,8 @@
+ShaderName "NaToon"
+EditorName "lilToon.NaToonInspector"
+InsertPassPost "ntpass" "NaHairShadowPass.lilblock"
+InsertUsePassPre "Transparent" "NaHairShadowUsePass.lilblock"
+InsertUsePassPost "!Transparent" "NaHairShadowUsePass.lilblock"
+Replace "#pragma multi_compile_fragment POINT DIRECTIONAL SPOT POINT_COOKIE DIRECTIONAL_COOKIE" "#pragma multi_compile_fwdadd_fullshadows"
+Replace "#define LIL_FEATURE_VRCLIGHTVOLUMES_WITHOUTPACKAGE" "// VRCLV evaluated per-pixel camera-invariantly in na_realtime_gi.hlsl"
+Replace "#define LIL_FEATURE_VRCLIGHTVOLUMES" "// VRCLV evaluated per-pixel camera-invariantly in na_realtime_gi.hlsl"

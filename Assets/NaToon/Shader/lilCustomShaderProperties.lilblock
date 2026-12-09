@@ -1,0 +1,204 @@
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon v4.0 Custom Properties
+        [Enum(Off, 0, Eco Rotated PCF, 1, High Lite PCSS, 2)] _NaSoftShadowMode ("Soft Shadow Mode", Int) = 0
+        _NaSoftShadowRadius ("Soft Shadow Radius", Range(0.0, 10.0)) = 2.6
+        _NaSoftShadowPenumbra ("Lite PCSS Penumbra", Range(0.0, 2.0)) = 0.7
+        _NaSoftShadowBias ("Lite PCSS Depth Bias", Range(0.0, 0.05)) = 0.004
+        _NaCastShadowRecv ("Cast/Self Shadow Receive Strength", Range(0.0, 1.5)) = 0.95
+        _NaCastShadowTint ("Cast/Self Shadow Color Tint", Color) = (0.44, 0.45, 0.66, 1.0)
+        _NaCastShadowFaceSoft ("Cast Shadow Face Protection", Range(0.0, 1.0)) = 0.0
+        _NaCastShadowSharpness ("Cast Shadow Anime Clarity (Sigmoid)", Range(0.0, 1.0)) = 0.38
+        _NaCastShadowEdgeSSS ("Cast Shadow Edge Warm SSS", Range(0.0, 1.5)) = 0.45
+        _NaCastShadowEdgeColor ("Cast Shadow Edge SSS Color", Color) = (1.0, 0.42, 0.28, 1.0)
+        _NaCastShadowSatPurify ("Cast Shadow Saturation Purify", Range(0.0, 1.2)) = 0.45
+
+        [lilToggle] _NaUseSSCS ("Use Screen-Space Contact Shadow", Int) = 0
+        _NaSSCSLength ("SSCS Ray Length", Range(0.005, 0.25)) = 0.06
+        _NaSSCSThickness ("SSCS Thickness", Range(0.002, 0.1)) = 0.025
+        _NaSSCSStrength ("SSCS Strength", Range(0.0, 1.0)) = 0.65
+        _NaSSCSBias ("SSCS Bias", Range(0.0005, 0.02)) = 0.003
+        _NaSSCSViewBias ("SSCS Stylized Top-View Mix", Range(0.0, 1.0)) = 0.35
+        _NaSSCSColor ("SSCS Contact Shadow Tint", Color) = (0.48, 0.46, 0.68, 1.0)
+
+        [lilToggle] _NaUseSSRim ("Use Screen-Space Rim Light", Int) = 0
+        [lilHDR] _NaSSRimColor ("SS Rim Color", Color) = (1, 0.98, 0.95, 0.78)
+        _NaSSRimWidth ("SS Rim Width", Range(0.0, 8.0)) = 2.4
+        _NaSSRimThreshold ("SS Rim Depth Threshold", Range(0.001, 0.5)) = 0.05
+        _NaSSRimSoftness ("SS Rim Edge Softness", Range(0.001, 0.5)) = 0.08
+        _NaSSRimLightDirWeight ("SS Rim Light Direction Weight", Range(0.0, 1.0)) = 0.85
+        _NaSSRimFresnelMask ("SS Rim Fresnel Mask", Range(0.0, 1.0)) = 0.45
+        _NaSSRimShadowMask ("SS Rim Shadow Mask", Range(0.0, 1.0)) = 0.35
+        _NaSSRimEnableLighting ("SS Rim Lighting Influence", Range(0.0, 1.0)) = 0.75
+        [lilToggle] _NaSSRimFallbackFresnel ("SS Rim Auto Fresnel Fallback", Int) = 1
+
+        [lilToggle] _NaUseHairShadow ("Cast Hair Shadow on Face (Stencil)", Int) = 0
+        [IntRange] _NaHairShadowStencilRef ("Face Stencil Ref", Range(0, 255)) = 86
+        _NaHairShadowColor ("Hair Shadow Tint & Alpha", Color) = (0.76, 0.60, 0.64, 0.66)
+        _NaHairShadowOffset ("Hair Shadow Offset (LightX, LightY, ManualX, ManualY)", Vector) = (0.011, 0.013, 0.0, 0.0)
+        _NaHairShadowLightFollow ("Hair Shadow Light Follow", Range(0.0, 1.0)) = 0.88
+        _NaHairShadowDepthBias ("Hair Shadow Surface Pull (Clip Z)", Range(0.0, 0.025)) = 0.006
+        _NaHairShadowCutoff ("Hair Shadow Alpha Cutoff", Range(0.001, 0.99)) = 0.05
+        _NaHairShadowUpClamp ("Hair Shadow Camera-Pitch Anti-Drift", Range(0.0, 1.0)) = 0.65
+
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon v2.0+ Real-Time Global Illumination & Multi-Light Interaction (VRC Light Volumes v3 + NaGI Live Probe + Geomerics SH)
+        [lilToggle] _NaUseRealtimeGI ("Enable Realtime GI & Multi-Light Interaction", Int) = 1
+        _NaWorldLightMatch ("World Lighting Match (0=Stock / 1=True Scene)", Range(0.0, 1.0)) = 0.72
+        _NaDarkShadowLift ("Dark Shadow Control (-1=Pure Black / +1=Soft Lift)", Range(-1.0, 1.0)) = 0.55
+        _NaGIStrength ("Realtime GI Bounce Strength", Range(0.0, 2.0)) = 0.85
+        _NaGIShadowBounce ("Shadow-Side Color Bounce", Range(0.0, 1.5)) = 0.65
+        _NaGIFaceCleanliness ("Face Skin Anti-Mud Protection", Range(0.0, 1.0)) = 0.55
+        _NaGIRimCoupling ("Auto-Tint & Aim SS Rim from GI", Range(0.0, 1.0)) = 0.75
+        _NaGIHairShadowCoupling ("Guide Hair Shadow by Live GI Light", Range(0.0, 1.0)) = 0.60
+
+        // NaToon v4.3 Official MIT LTCGI Real-Time Area Light / Video Screen Integration (Zero-Cost Early-Out When World Has No LTCGI)
+        [lilToggle] _NaUseLTCGI ("Enable LTCGI Real-Time Area / Video Screen Lights", Int) = 1
+        _NaLTCGIDiffuseStr ("LTCGI Diffuse Screen Bounce Strength", Range(0.0, 2.0)) = 0.85
+        _NaLTCGISpecStr ("LTCGI Specular Screen Reflection Strength", Range(0.0, 2.0)) = 0.65
+        _NaLTCGIRoughness ("LTCGI Specular Roughness", Range(0.04, 0.98)) = 0.38
+        _NaLTCGIUseMaps ("LTCGI Bind Smoothness/Metallic Maps", Range(0.0, 1.0)) = 0.0
+
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon v2.4+ Fusion Style Suite: Procedural Shadow Ramp, Vertical Height Gradient, Skin Rim SSS & Colored Outline
+        [Enum(Off, 0, Procedural Fusion Ramp, 1, Custom 1D Ramp Texture, 2)] _NaRampMode ("Fusion Shadow Ramp Mode", Int) = 0
+        [NoScaleOffset] _NaRampTex ("Custom 1D Ramp Texture (Optional)", 2D) = "white" {}
+        _NaRampBlend ("Ramp Blend Strength", Range(0.0, 1.0)) = 0.85
+        _NaRampShift ("Light/Shadow Threshold Shift", Range(-0.5, 0.5)) = 0.0
+        _NaRampSoftness ("Terminator Softness", Range(0.01, 0.5)) = 0.10
+        _NaRampContrast ("Shadow Depth / Contrast", Range(0.0, 1.5)) = 0.72
+        _NaRampShadowSat ("Shadow Saturation Purify", Range(0.0, 1.5)) = 0.55
+        _NaRampShadowTint ("Shadow Cool/Warm Tint", Color) = (0.64, 0.66, 0.86, 1.0)
+        _NaRampTermColor ("Terminator Warm Band Color", Color) = (1.0, 0.48, 0.34, 1.0)
+        _NaRampTermWidth ("Terminator Band Width", Range(0.015, 0.45)) = 0.16
+        _NaRampTermStrength ("Terminator Band Strength", Range(0.0, 1.5)) = 0.65
+        _NaRampFaceProtect ("Face Cleanliness Protection", Range(0.0, 1.0)) = 0.0
+        _NaRampGICoupling ("NaGI Auto Warm/Cool Ramp Shift", Range(0.0, 1.0)) = 0.55
+        _NaRampBacklightAtmo ("X-Toon Backlight Atmosphere", Range(0.0, 1.0)) = 0.36
+        _NaRampBacklightColor ("X-Toon Backlight Air Tint", Color) = (0.76, 0.84, 1.02, 1.0)
+
+        [lilToggle] _NaUseHeightGrad ("Use 3-Stage Vertical Height Gradient", Int) = 0
+        _NaHeightGradBottom ("Height Gradient Bottom Y (m)", Range(-1.0, 2.0)) = 0.0
+        _NaHeightGradTop ("Height Gradient Top Y (m)", Range(0.2, 3.0)) = 1.45
+        _NaHeightGradBottomColor ("Bottom Grounding Tint", Color) = (0.78, 0.80, 0.90, 1.0)
+        _NaHeightGradTopColor ("Top Focal Lift Tint", Color) = (1.04, 1.02, 1.00, 1.0)
+        _NaHeightGradStrength ("Height Gradient Strength", Range(0.0, 1.0)) = 0.45
+
+        [lilToggle] _NaUseSkinRimSSS ("Use Skin 1-NoV Grazing Blush", Int) = 0
+        _NaSkinRimSSSColor ("Grazing Blush Tint", Color) = (1.0, 0.42, 0.36, 1.0)
+        _NaSkinRimSSSStrength ("Grazing Blush Strength", Range(0.0, 1.0)) = 0.28
+        _NaSkinRimSSSPower ("Grazing Edge Width (Power)", Range(1.0, 8.0)) = 3.2
+
+        [lilToggle] _NaUseColoredOutline ("Use Light-Responsive Colored Outline", Int) = 0
+        _NaOutlineAlbedoTint ("Auto Albedo Tint Ratio", Range(0.0, 1.0)) = 0.85
+        _NaOutlineDarken ("Outline Darken Factor", Range(0.05, 1.0)) = 0.42
+        _NaOutlineSatBoost ("Outline Saturation Purify", Range(0.0, 1.5)) = 0.55
+        _NaOutlineLightResponse ("Light-Side Brighten / Shadow-Side Deepen", Range(0.0, 1.0)) = 0.65
+        _NaOutlineLitColor ("Lit-Side Warm Lift Tint", Color) = (1.15, 1.06, 0.98, 1.0)
+        _NaOutlineShadowColor ("Shadow-Side Deepen Tint", Color) = (0.58, 0.56, 0.72, 1.0)
+        _NaOutlineDistFade ("Distance Anti-Blob Softening", Range(0.0, 1.0)) = 0.50
+        _NaOutlineMultiLight ("Outline Punctual Multi-Light Glow", Range(0.0, 1.5)) = 0.75
+        _NaOutlineMultiLightOffset ("Outline Multi-Light Catch Range", Range(-0.5, 0.8)) = 0.15
+
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon v2.6 Hair Kajiya-Kay Angel Ring (View-Locked Crown + Seamless Spherical Neat Zigzag + UV7 Slot) & GGX Specular
+        [lilToggle] _NaUseHairSpec ("Use Kajiya-Kay Hair Angel Ring", Int) = 0
+        [Enum(Auto Baked UV7 then Smooth, 0, Baked UV7 Spherical Normal, 1, Smooth Flow Only, 2, Mesh Normal Blender Transfer, 3)] _NaHairNormalSource ("Hair Normal Source", Int) = 0
+        _NaHairLightFollow ("Light Direction Follow (0=View-Locked Crown)", Range(0.0, 1.0)) = 0.0
+        _NaHairNormalSmooth ("Virtual Flow Normal Smoothing", Range(0.0, 1.0)) = 0.94
+        _NaHairTangentRotate ("Hair Ring Phase / Strand Angle", Range(-180.0, 180.0)) = 0.0
+        [lilHDR] _NaHairSpec1Color ("Primary Ring Color (R)", Color) = (1.0, 0.96, 0.94, 1.0)
+        _NaHairSpec1Shift ("Primary Ring Shift", Range(-1.0, 1.0)) = 0.04
+        _NaHairSpec1Width ("Primary Ring Width (Roughness)", Range(0.02, 0.60)) = 0.14
+        _NaHairSpec1Strength ("Primary Ring Strength", Range(0.0, 3.0)) = 0.88
+        _NaHairUpperCut ("Upper Hard-Cut Sharpness", Range(0.0, 1.0)) = 0.64
+        _NaHairUpperCutOffset ("Upper Hard-Cut Position", Range(-0.6, 0.6)) = 0.06
+        [lilHDR] _NaHairSpec2Color ("Secondary Soft Band Color (TRT)", Color) = (0.72, 0.80, 1.0, 1.0)
+        _NaHairSpec2Shift ("Secondary Band Shift", Range(-1.0, 1.0)) = -0.14
+        _NaHairSpec2Width ("Secondary Band Width", Range(0.05, 0.85)) = 0.28
+        _NaHairSpec2Strength ("Secondary Band Strength", Range(0.0, 2.5)) = 0.42
+        [Enum(Silky Combed Fibers, 0, Spherical Neat Zigzag, 1, UV Strand Zigzag, 2, Custom Shift Texture, 3)] _NaHairZigzagMode ("Hair Angel Ring Pattern Mode", Int) = 0
+        [NoScaleOffset] _NaHairShiftTex ("Hair Strand Shift Noise (Optional)", 2D) = "gray" {}
+        [lilToggle] _NaHairUseShiftTex ("Use Custom Hair Shift Texture (Legacy)", Int) = 0
+        _NaHairCelSharpness ("Angel Ring Edge Crispness (0=Silky / 1=Cel)", Range(0.0, 1.0)) = 0.48
+        _NaHairShiftScale ("Hair Fiber / Clump Density", Range(4.0, 64.0)) = 22.0
+        _NaHairShiftAmp ("Fiber Combing / Tooth Amplitude", Range(0.0, 0.8)) = 0.28
+        _NaHairUpLight ("Hair Crown Soft Up-Light", Range(0.0, 1.0)) = 0.14
+        _NaHairShadowClamp ("Shadow-Side Ring Visibility", Range(0.0, 1.0)) = 0.62
+
+        [lilToggle] _NaUseGGXSpec ("Use Stylized GGX Dispersion Specular", Int) = 0
+        _NaGGXRoughness ("GGX Roughness", Range(0.04, 0.95)) = 0.28
+        _NaGGXScale ("Highlight Scale", Range(0.1, 3.0)) = 1.0
+        _NaGGXFalloff ("Stylized Sharpness (Falloff Power)", Range(0.3, 4.0)) = 1.35
+        _NaGGXStrength ("Specular Intensity", Range(0.0, 3.0)) = 0.85
+        [lilHDR] _NaGGXCoreColor ("Specular Core Color", Color) = (1.0, 0.99, 0.97, 1.0)
+        _NaGGXDispersion ("Edge Color Dispersion / Oil-Film", Range(0.0, 1.5)) = 0.55
+        _NaGGXHueShift ("Dispersion Hue Shift", Range(0.0, 1.0)) = 0.12
+        _NaGGXAlbedoTint ("Metallic / Albedo Tint Ratio", Range(0.0, 1.0)) = 0.35
+        _NaGGXShadowClamp ("Shadow-Side Specular Residual", Range(0.0, 1.0)) = 0.06
+        _NaGGXUseSmoothMap ("Multiply lilToon Smoothness Map", Range(0.0, 1.0)) = 0.0
+
+        // NaToon v4.3 Restrained Scene IBL Environment Micro-Reflection (Unity SpecCube0/1, zero extra textures)
+        [lilToggle] _NaUseIBL ("Use Scene IBL Environment Micro-Reflection", Int) = 0
+        _NaIBLStrength ("IBL Reflection Intensity", Range(0.0, 2.0)) = 0.35
+        _NaIBLRoughness ("IBL Roughness (Small=Sharp / Large=Soft)", Range(0.04, 0.98)) = 0.42
+        _NaIBLMetallic ("IBL Metallic Tint (0=Dielectric / 1=Metal)", Range(0.0, 1.0)) = 0.08
+        _NaIBLUseLilMaps ("Bind lilToon Metallic & Smoothness Maps", Range(0.0, 1.0)) = 0.0
+
+        // NaToon v4.3 Real-Time Multi-Light (Punctual Depth Rim, 4-Vertex-Light Per-Pixel, Falloff Focus, Solid vs Shadowless Translucent)
+        [lilToggle] _NaUseMultiLight ("Enable Real-Time Multi-Light (Point/Spot Add)", Int) = 1
+        [Enum(Solid Cast Shadow, 0, Shadowless Translucent, 1)] _NaAddLightMode ("Multi-Light Shading Mode", Int) = 0
+        _NaAddLightThru ("Back-Lit Subsurface Translucency (0=Pure Shadowless)", Range(0.0, 1.0)) = 0.42
+        _NaAddLightStrength ("Point/Spot Light Intensity", Range(0.0, 2.0)) = 0.90
+        _NaAddLightSoftness ("Wrap Softness (0=Anime Toon / 1=Silky Wrap)", Range(0.0, 1.0)) = 0.65
+        _NaAddLightRim ("Point/Spot Silhouette Rim Intensity", Range(0.0, 1.5)) = 0.55
+        _NaAddLightRimDepthMix ("Punctual Rim Style (0=Fresnel / 1=Depth Equal-Width)", Range(0.0, 1.0)) = 0.78
+        _NaAddLightRimWidth ("Punctual Depth Rim Width (px)", Range(0.5, 8.0)) = 2.8
+        _NaAddLightFalloff ("Distance Falloff Focus (0=Unity / 1=Stage Focus)", Range(0.0, 1.0)) = 0.45
+        [lilToggle] _NaAddLightVertexPerPixel ("Upgrade 4 Non-Important Lights Per-Pixel (VRChat)", Int) = 1
+        _NaAddLightLimit ("Multi-Light Soft-Knee Ceiling (Anti-Blowout)", Range(0.2, 2.5)) = 0.95
+        _NaAddLightFaceSoft ("Face Smooth Wrap Protection", Range(0.0, 1.0)) = 0.65
+        _NaAddLightShadowStr ("Local Light Cast Shadow Strength", Range(0.0, 1.0)) = 0.88
+        _NaAddLightSSS ("Local Light Skin Pseudo-SSS", Range(0.0, 1.5)) = 0.0
+        _NaAddLightSSSColor ("Local Light Pseudo-SSS Tint", Color) = (1.0, 0.34, 0.22, 1.0)
+        _NaAddLightSpecScale ("Local Light Specular Boost", Range(0.0, 3.0)) = 1.25
+        _NaBakedProbeBounce ("Baked Light Probe Directional Bounce", Range(0.0, 1.5)) = 0.80
+
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon Stockings, Sheer Silk & Charlie Sheen Velvet Module
+        [lilToggle] _NaUseStockings ("Use Stockings / Sheer Silk Module", Int) = 0
+        _NaStockingsBlend ("Stockings Overall Blend", Range(0.0, 1.0)) = 0.85
+        _NaStockingsPower ("Denier / Skin-Through Power", Range(0.2, 5.0)) = 1.65
+        _NaStockingsInsideColor ("Center Sheer Skin-Through Color", Color) = (0.96, 0.80, 0.74, 1.0)
+        _NaStockingsOutsideColor ("Edge Thick Nylon/Silk Color", Color) = (0.10, 0.09, 0.14, 1.0)
+        _NaStockingsSpecStr ("Fabric Forward-Scatter Sheen Strength", Range(0.0, 2.0)) = 0.45
+        _NaStockingsRoughness ("Fabric Sheen Roughness", Range(0.15, 0.90)) = 0.42
+
+        // NaToon v4.3 Fabric & Fur Charlie Sheen Velvet BRDF (Estevez & Kulla, SIGGRAPH 2017 — zero texture!)
+        [lilToggle] _NaUseFabricSheen ("Use Charlie Sheen Fabric Velvet", Int) = 0
+        _NaSheenStrength ("Fabric Sheen Velvet Strength", Range(0.0, 2.0)) = 0.42
+        _NaSheenRoughness ("Fabric Fiber Roughness", Range(0.20, 0.95)) = 0.58
+        [lilHDR] _NaSheenColor ("Fabric Sheen Tint", Color) = (0.96, 0.97, 1.02, 1.0)
+
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon Dual-Color Metal MatCap & Cel Top-Layer Specular
+        [lilToggle] _NaUseMetalMatCap ("Use Dual-Color Metal MatCap", Int) = 0
+        [lilToggle] _NaMetalUseTex ("Use Custom Metal MatCap Texture (0=Procedural)", Int) = 0
+        [NoScaleOffset] _NaMetalMatCapTex ("Custom Metal MatCap Texture (Optional)", 2D) = "gray" {}
+        _NaMetalUseMask ("Mask by lilToon Metallic Map", Range(0.0, 1.0)) = 0.0
+        _NaMetalStrength ("Metal MatCap Blend Strength", Range(0.0, 1.0)) = 0.85
+        _NaMetalScale ("Metal Reflection Stretch X", Range(0.3, 2.2)) = 1.0
+        [lilHDR] _NaMetalLightColor ("Metal Bright Highlight Tint", Color) = (1.18, 1.15, 1.08, 1.0)
+        _NaMetalDarkColor ("Metal Dark Environment Tint", Color) = (0.22, 0.25, 0.35, 1.0)
+        _NaMetalShadowColor ("Metal Shadow-Side Multiply Tint", Color) = (0.55, 0.58, 0.74, 1.0)
+        _NaMetalSpecPow ("Metal Specular Tightness (Power)", Range(2.0, 96.0)) = 24.0
+        _NaMetalSpecMul ("Metal Specular Intensity", Range(0.0, 3.0)) = 0.95
+        _NaMetalTopRange ("Top-Layer Cel Cut Threshold", Range(0.10, 0.95)) = 0.55
+        [lilHDR] _NaMetalTopColor ("Top-Layer Cel Specular Color", Color) = (1.18, 1.15, 1.08, 1.0)
+
+        //----------------------------------------------------------------------------------------------------------------------
+        // NaToon v4.0 Per-Character GT Tonemapping (Highlight Color Protection, OFF by Default)
+        [lilToggle] _NaUseGTTonemap ("Use Per-Character GT Tonemap (Anti-Blowout)", Int) = 0
+        _NaGTStrength ("GT Tonemap Blend Strength", Range(0.0, 1.0)) = 0.75
+        _NaGTLinearStart ("Linear Preservation Start", Range(0.15, 0.65)) = 0.32
+        _NaGTContrast ("Midtone Contrast", Range(0.70, 1.45)) = 1.0
+        _NaGTSatProtect ("Anime Chroma Protection", Range(0.0, 1.0)) = 0.62

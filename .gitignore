@@ -1,0 +1,57 @@
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+
+# Visual Studio & IDE files
+.vs/
+.gradle/
+ExportedObj/
+.consulo/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.tmp
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.pdb
+*.mdb
+*.opendb
+*.VC.db
+
+# Unity3D generated meta & crash files
+*.pidb.meta
+*.pdb.meta
+*.mdb.meta
+sysinfo.txt
+crashlytics-build.properties
+
+# Builds & binary release packages (uploaded as GitHub Release assets)
+*.apk
+*.unitypackage
+Release/*.zip
+
+# Upstream lilToon kept locally only for Unity dev/testing (not bundled in this repo)
+Assets/lilToon/
+Assets/lilToon.meta
+Assets/.gitignore
+logo/
+version.json
+
+# Local reference, test projects & internal dev logs
+参考/
+测试用/
+Backups/
+NaToonSampleProject/
+NaToonTestProject/
+Docs/NaToon_*.md
+NAGI_ARCHITECTURE.md
+NATOON_PROGRESS.md
+NATOON_WORKLOG.md
+一键打开NaToon测试工程.bat

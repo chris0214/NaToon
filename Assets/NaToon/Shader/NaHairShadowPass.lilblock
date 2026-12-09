@@ -1,0 +1,311 @@
+        // NaToon v4.0 World-Space Light-Driven Stencil Face Hair Cast Shadow Pass
+        // - Perceptually linear wide Yaw/Pitch ramp (sqrt-space tint blend cancels Linear->sRGB flattening -> zero 74->99 cliff!)
+        // - Smooth offset emergence: shadow glides out from beneath bangs as light wraps from side-back to front (no detached pop-in)
+        // - Camera-Upward/Downward Pitch Anti-Drift (_NaHairShadowUpClamp): looking up tightens vertical offset cleanly
+        // - Multi-Light fallback: automatically follows strongest BRP Vertex Point Light in dark night rooms when Directional Sun is off!
+        // - Pure face-tangent world displacement + clip-space Z-only depth pull (zero forehead Z-clipping, zero side-view drift)
+        Pass
+        {
+            Name "NA_HAIR_SHADOW"
+            Tags {"LightMode" = "ForwardBase"}
+
+            Stencil
+            {
+                Ref [_NaHairShadowStencilRef]
+                Comp Equal
+                Pass DecrSat
+            }
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Offset -2, -2
+            Blend DstColor Zero
+
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex vertHairShadow
+            #pragma fragment fragHairShadow
+            #pragma multi_compile_fwdbase
+            #pragma skip_variants LIGHTMAP_ON DYNAMICLIGHTMAP_ON DIRLIGHTMAP_COMBINED LIGHTMAP_SHADOW_MIXING SHADOWS_SHADOWMASK SHADOWS_SCREEN
+            #pragma multi_compile_instancing
+            #include "UnityCG.cginc"
+            #include "UnityLightingCommon.cginc"
+
+            sampler2D _MainTex;
+            float4 _MainTex_ST;
+            float4 _Color;
+            float4 _MainTex_ScrollRotate;
+            sampler2D _AlphaMask;
+            float4 _AlphaMask_ST;
+            float _AlphaMaskMode;
+            float _AlphaMaskScale;
+            float _AlphaMaskValue;
+            float _AsUnlit;
+            float _MonochromeLighting;
+
+            float _NaUseHairShadow;
+            float _NaHairShadowUpClamp;
+            float4 _NaHairShadowColor;
+            float4 _NaHairShadowOffset;
+            float _NaHairShadowLightFollow;
+            float _NaHairShadowDepthBias;
+            float _NaHairShadowCutoff;
+            float _NaUseRealtimeGI;
+            float _NaGIHairShadowCoupling;
+
+            // Optional NaGI Live Probe globals (VRChat Udon-legal _Udon prefix)
+            uniform float  _UdonNaGI_Enabled;
+            uniform float  _UdonNaGI_UseTex;
+            uniform float  _UdonNaGI_ProbeBlend;
+            uniform float4 _UdonNaGI_ProbeCenter;
+            uniform float4 _UdonNaGI_SHAr;
+            uniform float4 _UdonNaGI_SHAg;
+            uniform float4 _UdonNaGI_SHAb;
+            Texture2D<float4> _UdonNaGI_SH_Tex;
+            SamplerState sampler_UdonNaGI_SH_Tex;
+
+            struct naHairAppdata
+            {
+                float4 vertex : POSITION;
+                float2 uv : TEXCOORD0;
+                UNITY_VERTEX_INPUT_INSTANCE_ID
+            };
+
+            struct naHairV2F
+            {
+                float4 pos : SV_POSITION;
+                float2 uvRaw : TEXCOORD0;
+                float lightVis : TEXCOORD1;
+                UNITY_VERTEX_OUTPUT_STEREO
+            };
+
+            bool naHairIsFinite3(float3 v)
+            {
+                return ((asuint(v.x) & 0x7F800000u) != 0x7F800000u) &&
+                       ((asuint(v.y) & 0x7F800000u) != 0x7F800000u) &&
+                       ((asuint(v.z) & 0x7F800000u) != 0x7F800000u);
+            }
+
+            float3 naHairSafeNormalize(float3 v, float3 fallback)
+            {
+                float lenSq = dot(v, v);
+                return (lenSq > 1e-8) ? (v * rsqrt(lenSq)) : fallback;
+            }
+
+            naHairV2F vertHairShadow(naHairAppdata v)
+            {
+                naHairV2F o;
+                UNITY_SETUP_INSTANCE_ID(v);
+                UNITY_INITIALIZE_OUTPUT(naHairV2F, o);
+                UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
+
+                if (_NaUseHairShadow < 0.5)
+                {
+                    o.pos = float4(0.0, 0.0, 0.0, 0.0);
+                    o.uvRaw = float2(0.0, 0.0);
+                    o.lightVis = 0.0;
+                    return o;
+                }
+
+                float3 posWS = mul(unity_ObjectToWorld, v.vertex).xyz;
+
+                // Orthonormal character world-space basis (+Z face forward, +Y up) -> 100% camera-independent & zero-scale safe
+                float3 charFwdWS   = naHairSafeNormalize(mul((float3x3)unity_ObjectToWorld, float3(0.0, 0.0, 1.0)), float3(0.0, 0.0, 1.0));
+                float3 charUpRaw   = naHairSafeNormalize(mul((float3x3)unity_ObjectToWorld, float3(0.0, 1.0, 0.0)), float3(0.0, 1.0, 0.0));
+                float3 charRightWS = naHairSafeNormalize(cross(charUpRaw, charFwdWS), float3(1.0, 0.0, 0.0));
+                float3 charUpWS    = naHairSafeNormalize(cross(charFwdWS, charRightWS), float3(0.0, 1.0, 0.0));
+                float3 charViewerRightWS = -charRightWS;
+
+                float3 defaultFrontLightWS = naHairSafeNormalize(charFwdWS * 0.65 + charUpWS * 0.72 + charRightWS * 0.22, float3(0.0, 1.0, 0.0));
+                float3 rawDirWS = UnityWorldSpaceLightDir(posWS);
+                float lightLen = length(rawDirWS);
+                float3 dirSunCol = naHairIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) : float3(0.0, 0.0, 0.0);
+                float dirSunLum = dot(dirSunCol, float3(0.2126, 0.7152, 0.0722));
+                bool hasDirVector = (lightLen > 0.001);
+                bool hasDirLight = hasDirVector && (dirSunLum > 0.025);
+                float3 lightWS = hasDirLight ? (rawDirWS / lightLen) : defaultFrontLightWS;
+
+                // Multi-Light Handoff in dim/night rooms:
+                // Even when a 0-intensity or faint Directional Light exists in the scene, smoothly hand off bangs shadow
+                // direction to the strongest nearby Point Light whenever local point-light illumination dominates!
+                #if defined(VERTEXLIGHT_ON)
+                {
+                    float4 toX = unity_4LightPosX0 - posWS.x;
+                    float4 toY = unity_4LightPosY0 - posWS.y;
+                    float4 toZ = unity_4LightPosZ0 - posWS.z;
+                    float4 dSq = max(toX * toX + toY * toY + toZ * toZ, 1e-5);
+                    float4 att = saturate(saturate((25.0 - dSq * unity_4LightAtten0) * 0.111375) / (0.987725 + dSq * unity_4LightAtten0));
+                    float4 sc = att * float4(
+                        dot(unity_LightColor[0].rgb, float3(0.299, 0.587, 0.114)),
+                        dot(unity_LightColor[1].rgb, float3(0.299, 0.587, 0.114)),
+                        dot(unity_LightColor[2].rgb, float3(0.299, 0.587, 0.114)),
+                        dot(unity_LightColor[3].rgb, float3(0.299, 0.587, 0.114))
+                    );
+                    float bestS = sc.x;
+                    float3 bestV = float3(toX.x, toY.x, toZ.x);
+                    if (sc.y > bestS) { bestS = sc.y; bestV = float3(toX.y, toY.y, toZ.y); }
+                    if (sc.z > bestS) { bestS = sc.z; bestV = float3(toX.z, toY.z, toZ.z); }
+                    if (sc.w > bestS) { bestS = sc.w; bestV = float3(toX.w, toY.w, toZ.w); }
+                    if (bestS > 0.02 && (!hasDirLight || bestS > dirSunLum * 0.65))
+                    {
+                        float3 ptDir = naHairSafeNormalize(bestV, lightWS);
+                        float ptMix = hasDirLight ? saturate(bestS / max(bestS + dirSunLum * 1.15, 1e-4)) : 1.0;
+                        lightWS = naHairSafeNormalize(lerp(lightWS, ptDir, ptMix), ptDir);
+                        hasDirLight = true;
+                    }
+                }
+                #endif
+
+                // Baked SH9 Probe fallback when neither Directional Sun nor Point Lights are active
+                if (!hasDirLight)
+                {
+                    float3 shDir = unity_SHAr.xyz * 0.299 + unity_SHAg.xyz * 0.587 + unity_SHAb.xyz * 0.114;
+                    float shLen = length(shDir);
+                    if (naHairIsFinite3(shDir) && shLen > 0.035)
+                    {
+                        float3 shDirAbs = naHairSafeNormalize(float3(shDir.x, abs(shDir.y), shDir.z), defaultFrontLightWS);
+                        lightWS = naHairSafeNormalize(lerp(defaultFrontLightWS, shDirAbs, saturate(shLen * 2.5)), defaultFrontLightWS);
+                        hasDirLight = true;
+                    }
+                }
+
+                // v2.0 Real-Time GI Dominant Light Coupling
+                if (_NaUseRealtimeGI > 0.5 && _NaGIHairShadowCoupling > 0.001 && _UdonNaGI_Enabled > 0.5)
+                {
+                    float distMask = saturate(_UdonNaGI_ProbeBlend);
+                    if (distMask > 0.001 && _UdonNaGI_ProbeCenter.w > 0.0001)
+                    {
+                        distMask *= smoothstep(1.0, 0.25, length(posWS - _UdonNaGI_ProbeCenter.xyz) * _UdonNaGI_ProbeCenter.w);
+                    }
+                    if (distMask > 0.001)
+                    {
+                        float3 pL1r = _UdonNaGI_SHAr.xyz;
+                        float3 pL1g = _UdonNaGI_SHAg.xyz;
+                        float3 pL1b = _UdonNaGI_SHAb.xyz;
+                        if (_UdonNaGI_UseTex > 0.5)
+                        {
+                            pL1r = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.375, 0.5), 0).xyz;
+                            pL1g = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.625, 0.5), 0).xyz;
+                            pL1b = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.875, 0.5), 0).xyz;
+                        }
+                        if (naHairIsFinite3(pL1r) && naHairIsFinite3(pL1g) && naHairIsFinite3(pL1b))
+                        {
+                            float3 giDir = pL1r * 0.299 + pL1g * 0.587 + pL1b * 0.114;
+                            float giLen = length(giDir);
+                            if (giLen > 0.04)
+                            {
+                                float3 giDirN = giDir / giLen;
+                                float sunDimBoost = hasDirLight ? 0.72 : 1.0;
+                                float w = saturate(giLen * 2.2) * _NaGIHairShadowCoupling * distMask * sunDimBoost;
+                                lightWS = naHairSafeNormalize(lerp(lightWS, giDirN, w), giDirN);
+                                hasDirLight = true;
+                            }
+                        }
+                    }
+                }
+
+                float3 foreheadN = naHairSafeNormalize(charFwdWS * 0.94 + charUpWS * 0.34, charFwdWS);
+                float faceSunDot = dot(foreheadN, lightWS);
+                float lUp = dot(lightWS, charUpWS);
+
+                float tFront = saturate((faceSunDot + 0.30) / 1.05);
+                float tOverhead = saturate((lUp - 0.86) / 0.13);
+                float frontVis = max(tFront, tOverhead * 0.90);
+                float aboveHorizonVis = saturate((lUp + 0.10) / 0.34);
+                float rawLightVis = frontVis * aboveHorizonVis;
+
+                float followFadeWeight = smoothstep(0.05, 0.45, _NaHairShadowLightFollow);
+                float lightVis = hasDirLight ? lerp(1.0, rawLightVis, followFadeWeight) : 1.0;
+
+                if (lightVis <= 0.0002)
+                {
+                    o.pos = float4(0.0, 0.0, 0.0, 0.0);
+                    o.uvRaw = float2(0.0, 0.0);
+                    o.lightVis = 0.0;
+                    return o;
+                }
+
+                float lightViewerRight = dot(-lightWS, charViewerRightWS);
+                float lightDown = -lerp(0.18, 1.0, saturate(lUp));
+
+                float emergeX = lerp(1.0, lerp(0.22, 1.0, lightVis), followFadeWeight);
+                float emergeY = lerp(1.0, lerp(0.45, 1.0, lightVis), followFadeWeight);
+
+                // Camera Elevation Anti-Drift:
+                // Tightens vertical bangs shadow offset smoothly under steep upward/downward camera angles so shadows never drift over eyes!
+                float3 camFromHairWS = naHairSafeNormalize(_WorldSpaceCameraPos.xyz - posWS, charFwdWS);
+                float camPitch = dot(camFromHairWS, charUpWS);
+                float upAngleDamp   = smoothstep(-0.08, -0.78, camPitch); // Low camera looking UP at face
+                float downAngleDamp = smoothstep(0.22, 0.88, camPitch);   // High camera looking DOWN at face
+                float pitchTighten  = lerp(1.0, 0.32, saturate(max(upAngleDamp, downAngleDamp * 0.85)) * saturate(_NaHairShadowUpClamp));
+
+                float dynX = lerp(0.0, lightViewerRight * emergeX, _NaHairShadowLightFollow) * _NaHairShadowOffset.x;
+                float dynY = lerp(-0.65, lightDown * emergeY, _NaHairShadowLightFollow) * _NaHairShadowOffset.y * pitchTighten;
+
+                float totalX = dynX + _NaHairShadowOffset.z;
+                float totalY = dynY + _NaHairShadowOffset.w * lerp(1.0, pitchTighten, 0.5);
+
+                posWS += charViewerRightWS * totalX + charUpWS * totalY;
+
+                float4 clipPos = UnityWorldToClipPos(posWS);
+                float3 posVS = mul(UNITY_MATRIX_V, float4(posWS, 1.0)).xyz;
+                float depthPull = min(_NaHairShadowDepthBias + abs(totalX) * 0.30, 0.028);
+                float nearZ = -_ProjectionParams.y - 0.0005;
+                if (posVS.z < nearZ && depthPull > 1e-5)
+                {
+                    float3 biasedVS = float3(posVS.x, posVS.y, min(posVS.z + depthPull, nearZ));
+                    float4 biasedClip = mul(UNITY_MATRIX_P, float4(biasedVS, 1.0));
+                    clipPos.z = (biasedClip.z / max(abs(biasedClip.w), 1e-5)) * clipPos.w;
+                }
+
+                o.pos = clipPos;
+                o.uvRaw = v.uv;
+                o.lightVis = lightVis;
+                return o;
+            }
+
+            float2 naHairCalcMainUV(float2 uv, float4 st, float4 sr)
+            {
+                float2 outuv = uv * st.xy + st.zw;
+                float angle = sr.z + sr.w * _Time.y;
+                if (abs(angle) > 1e-5)
+                {
+                    float s, c;
+                    sincos(angle, s, c);
+                    float2 centered = outuv - 0.5;
+                    outuv = float2(centered.x * c - centered.y * s, centered.x * s + centered.y * c) + 0.5;
+                }
+                outuv += frac(sr.xy * _Time.y);
+                return outuv;
+            }
+
+            fixed4 fragHairShadow(naHairV2F i) : SV_Target
+            {
+                UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                float2 uvMain = naHairCalcMainUV(i.uvRaw, _MainTex_ST, _MainTex_ScrollRotate);
+                float alpha = tex2D(_MainTex, uvMain).a * _Color.a;
+                if (_AlphaMaskMode > 0.5)
+                {
+                    float maskVal = saturate(tex2D(_AlphaMask, uvMain * _AlphaMask_ST.xy + _AlphaMask_ST.zw).r * _AlphaMaskScale + _AlphaMaskValue);
+                    if (_AlphaMaskMode < 1.5)      alpha = maskVal;
+                    else if (_AlphaMaskMode < 2.5) alpha *= maskVal;
+                    else if (_AlphaMaskMode < 3.5) alpha = saturate(alpha + maskVal);
+                    else                           alpha = saturate(alpha - maskVal);
+                }
+                clip(alpha - _NaHairShadowCutoff);
+                float alphaOpacity = saturate(alpha);
+                float strength = saturate(_NaHairShadowColor.a * alphaOpacity * i.lightVis * (1.0 - saturate(_AsUnlit)));
+                float3 shadTint = _NaHairShadowColor.rgb;
+                float shadLuma = dot(shadTint, float3(0.2126, 0.7152, 0.0722));
+                shadTint = lerp(shadTint, float3(shadLuma, shadLuma, shadLuma), saturate(_MonochromeLighting));
+                #if defined(UNITY_COLORSPACE_GAMMA)
+                    float3 mulColor = lerp(float3(1.0, 1.0, 1.0), shadTint, strength);
+                #else
+                    float3 sqrtTint = sqrt(max(shadTint, float3(1e-4, 1e-4, 1e-4)));
+                    float3 sqrtMul = lerp(float3(1.0, 1.0, 1.0), sqrtTint, strength);
+                    float3 mulColor = sqrtMul * sqrtMul;
+                #endif
+                return fixed4(mulColor, 1.0);
+            }
+            ENDHLSL
+        }
