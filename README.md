@@ -17,7 +17,7 @@ NaToon 作为独立扩展存放于 `Assets/NaToon/`，不改动原版 `lilToon`�
 ## 环境要求
 
 - Unity `2022.3.22f1`（VRChat SDK3 · Built-in RP，建议使用 Direct3D 11）
-- 已安装 `lilToon >= 2.4.1`（实测基线版本，需提前自行安装）
+- 已安装 `lilToon >= 2.4.1`（只测了这个版本，只能说100%支持这个版本，其他版本未知）
 - 纯角色（Avatar）工程无需安装 VRChat Worlds SDK、UdonSharp 或 Bakery
 
 ## 快速开始
