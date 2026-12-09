@@ -17,10 +17,14 @@
 #if defined(LIL_BRP) && defined(UNITY_PASS_FORWARDBASE)
 
 #ifndef VRC_LIGHT_VOLUMES_INCLUDED
-    // Keep total shader texture parameters strictly <= 64 across ALL lilToon variants (incl. CutoutOutline & TransparentOutline)
+    // Keep total shader texture parameters strictly <= 64 AND D3D11 sampler registers <= 16 across ALL variants
+    // (including CutoutOutline & TransparentOutline with LIGHTMAP_ON + DYNAMICLIGHTMAP_ON + SHADOWS_SCREEN + SHADOWS_SHADOWMASK!)
     // while retaining 100% of VRC Light Volumes v3 3D volumes, additive volumes, 128 dynamic lights, cookies, shadows & GGX specular!
     #ifndef VRCLV_DISABLE_CLUSTERING
         #define VRCLV_DISABLE_CLUSTERING
+    #endif
+    #ifndef LV_SHARED_CLAMP_SAMPLER
+        #define LV_SHARED_CLAMP_SAMPLER lil_sampler_linear_clamp
     #endif
     #include "VRC Light Volumes/LightVolumes.cginc"
 #endif
@@ -33,7 +37,6 @@ uniform float4 _UdonNaGI_SHAr;        // xyz = L1r, w = L0.r
 uniform float4 _UdonNaGI_SHAg;        // xyz = L1g, w = L0.g
 uniform float4 _UdonNaGI_SHAb;        // xyz = L1b, w = L0.b
 Texture2D<float4> _UdonNaGI_SH_Tex;
-SamplerState sampler_UdonNaGI_SH_Tex;
 
 struct NaVRCLVCache
 {
@@ -124,10 +127,10 @@ void naSampleLiveProbeSH(float3 positionWS, out float weight, out float3 L0, out
 
     if (_UdonNaGI_UseTex > 0.5)
     {
-        float4 p0 = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.125, 0.5), 0);
-        float4 p1 = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.375, 0.5), 0);
-        float4 p2 = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.625, 0.5), 0);
-        float4 p3 = _UdonNaGI_SH_Tex.SampleLevel(sampler_UdonNaGI_SH_Tex, float2(0.875, 0.5), 0);
+        float4 p0 = _UdonNaGI_SH_Tex.SampleLevel(lil_sampler_linear_clamp, float2(0.125, 0.5), 0);
+        float4 p1 = _UdonNaGI_SH_Tex.SampleLevel(lil_sampler_linear_clamp, float2(0.375, 0.5), 0);
+        float4 p2 = _UdonNaGI_SH_Tex.SampleLevel(lil_sampler_linear_clamp, float2(0.625, 0.5), 0);
+        float4 p3 = _UdonNaGI_SH_Tex.SampleLevel(lil_sampler_linear_clamp, float2(0.875, 0.5), 0);
         if (!naIsFinite4(p0) || !naIsFinite4(p1) || !naIsFinite4(p2) || !naIsFinite4(p3))
         {
             weight = 0.0;
@@ -156,6 +159,12 @@ void naSampleUnityBakedProbeSH(float3 positionWS, out float valid, out float3 L0
 {
     valid = 0.0;
     L0 = 0.0; L1r = 0.0; L1g = 0.0; L1b = 0.0;
+
+    // In Unity BRP, LIGHTMAP_ON and LIGHTPROBE_SH are mutually exclusive (UNITY_SHOULD_SAMPLE_SH == 0):
+    // static lightmapped meshes do NOT receive per-object Light Probes in unity_SHAr/g/b; never overwrite unity_Lightmap with stale/ambient SH!
+    #if defined(LIGHTMAP_ON)
+        return;
+    #endif
 
     float4 shAr = unity_SHAr;
     float4 shAg = unity_SHAg;
@@ -414,6 +423,22 @@ void naInjectVRCLVBaseLighting(inout lilFragData fd)
 {
     NaVRCLVCache unusedCache;
     naInjectVRCLVBaseLightingCached(fd, unusedCache);
+}
+
+// Evaluates ONLY the live VRC Light Volume diffuse color (WITHOUT adding baked _LightColor0 sun back in!)
+// Used by static Subtractive so live colored Light Volumes survive alongside dim baked lightmaps on BOTH Body and Outline.
+float3 naGetLiveVolumeDiffuseColor(NaVRCLVCache lvCache, float3 N)
+{
+    if (lvCache.valid < 0.5)
+    {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float3 safeN = naSafeNormalize(N, float3(0.0, 1.0, 0.0));
+    float3 lvCol = naEvaluateGeomericsSH(lvCache.L0, lvCache.L1r, lvCache.L1g, lvCache.L1b, safeN);
+    #if defined(UNITY_COLORSPACE_GAMMA)
+        lvCol = LinearToGammaSpace(max(lvCol, 0.0));
+    #endif
+    return naIsFinite3(lvCol) ? max(lvCol, 0.0) : float3(0.0, 0.0, 0.0);
 }
 
 #if !defined(LIL_OUTLINE)
@@ -702,6 +727,7 @@ struct NaVRCLVCache
 
 void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCache) { lvCache = (NaVRCLVCache)0; }
 void naInjectVRCLVBaseLighting(inout lilFragData fd) {}
+float3 naGetLiveVolumeDiffuseColor(NaVRCLVCache lvCache, float3 N) { return float3(0.0, 0.0, 0.0); }
 
 #if !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
 struct NaGIData

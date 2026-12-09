@@ -30,8 +30,8 @@
    - `lilToon` 单 Pass 半透明本身不走 ForwardAdd。NaToon 已用 4 盏非重要点光源与 GI 为其补光；若需要局部点/聚光阴影，请将渲染模式改为 `Transparent`、`TwoPassTransparent` 或 `Cutout`。
 3. **自定义头发 Shift 噪波图位置偏移**
    - 灰度噪波图需关闭贴图导入选项中的 `sRGB (Color Texture)`，可在 Inspector 或「上传体检」中一键修复。
-4. **主光实时投射阴影与原版 1/2/3 阶受影的区别**
-   - NaToon 将主光实时投射阴影与自阴影（Shadow Ramp）拆开处理，以便单独控制投射阴影的边界清晰度与暖边。只要原版 `_ShadowReceive` / `_Shadow2ndReceive` / `_Shadow3rdReceive` 任一开启，主光投射阴影都会统一按 NaToon 的投射阴影参数着色。
+4. **地图投射阴影、混合光照（Shadowmask）与原版 1/2/3 阶受影的区别**
+   - NaToon 将主光实时投射阴影与自阴影（Shadow Ramp）拆开处理，以便单独控制投射阴影的边界清晰度与暖边。只要原版 `_ShadowReceive` / `_Shadow2ndReceive` / `_Shadow3rdReceive` 任一开启，主光投射阴影都会统一按 NaToon 的投射阴影参数着色；同时角色本体与描边均支持接收地图的 `Shadowmask`、`Distance Shadowmask`、`Baked Indirect`、`Subtractive` 及 `LPPV` 遮蔽，超出阴影距离后自动平滑过渡到烘焙遮蔽。
 
 ## 目录结构
 

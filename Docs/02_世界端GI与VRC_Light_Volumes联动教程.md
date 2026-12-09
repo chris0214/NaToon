@@ -16,6 +16,9 @@ NaToon 角色 Shader 按以下层次自动读取地图光照，地图作者无�
 4. **内置 `LTCGI` 实时视频屏幕 / 面光源**
    - `Assets/NaToon/Shader/LTCGI/` 内嵌了 MIT 协议 `PiMaker/ltcgi` 的 Avatar Mode 精简头文件（通过 `na_ltcgi.hlsl` 复用 lilToon 采样器，不突破 D3D11 64 贴图上限）。
    - 地图部署 LTCGI 屏幕或面光源后，角色会自动接收漫反射和镜面高光（包括处于 `-1.0` 极致暗黑模式时，受光面仍被屏幕照亮）；普通无 LTCGI 地图则直接早退，无额外采样开销。
+5. **地图阴影与混合光照（Mixed Lighting）**
+   - 角色本体、高光与彩色/原版描边均支持接收地图实时平行光、点光、聚光阴影，以及 Unity 混合光照（`Shadowmask`、`Distance Shadowmask`、`Baked Indirect`、`Subtractive` 与 `LPPV` 遮蔽）。
+   - 超出地图 `Shadow Distance` 后自动过渡到烘焙遮蔽，不产生多余暖边；使用 `Subtractive` 烘焙的静态场景物件同时保留实时 VRC Light Volumes 补光。
 
 ## 二、在地图工程接入 `NaGIWorldManager_Udon`（可选）
 

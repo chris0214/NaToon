@@ -43,7 +43,8 @@ void naApplyColoredOutline(inout lilFragData fd)
     float nonUnlit = 1.0 - saturate(_AsUnlit);
     float3 autoLineCol = naPurifyOutlineColor(baseAlbedo, _NaOutlineSatBoost * (1.0 - mono), _NaOutlineDarken);
 
-    float3 lineCol = lerp(fd.col.rgb, autoLineCol, saturate(_NaOutlineAlbedoTint));
+    float albedoTint = saturate(_NaOutlineAlbedoTint);
+    float3 lineCol = lerp(fd.col.rgb, autoLineCol, albedoTint);
 
     float3 N = naSafeNormalize(fd.N, float3(0.0, 1.0, 0.0));
     #if defined(LIL_PASS_FORWARDADD)
@@ -56,9 +57,56 @@ void naApplyColoredOutline(inout lilFragData fd)
     float olHalfLambert = dot(N, L) * 0.5 + 0.5;
     float litWeight = smoothstep(0.25, 0.78, olHalfLambert);
 
+    // Unified lighting & response gate: respects BOTH _NaOutlineLightResponse AND stock _OutlineEnableLighting (unlit outlines stay untouched!)
+    float olLightResp = saturate(_NaOutlineLightResponse) * saturate(_OutlineEnableLighting) * nonUnlit;
+
+    // ForwardBase world cast shadow & Shadowmask reception on Colored Outline
+    // (fd.attenuation was already resolved once via naResolveForwardBaseWorldShadow in OVERRIDE_OUTLINE_COLOR!)
+    // Excludes static Subtractive (already subtracted cleanly into fd.lightColor via naResolveStaticSubtractiveLighting!)
+    // and prevents double-darkening the (1 - albedoTint) stock contribution when stock _OutlineLitShadowReceive already shadowed it!
+    float olWorldShadowAmt = 0.0;
+    #if !defined(LIL_PASS_FORWARDADD) && !(defined(LIGHTMAP_ON) && defined(LIGHTMAP_SHADOW_MIXING) && !defined(SHADOWS_SHADOWMASK)) && (defined(LIL_USE_SHADOW) || defined(LIL_LIGHTMODE_SHADOWMASK) || (defined(LIL_LIGHTMODE_SUBTRACTIVE) && !defined(LIGHTMAP_ON)) || defined(NA_HAS_DYN_BAKED_OCC))
+        #if defined(LIL_FEATURE_SHADOW) && defined(LIL_FEATURE_RECEIVE_SHADOW)
+            if (_UseShadow && _NaCastShadowRecv > 0.001 && olLightResp > 0.001)
+            {
+                float maxShadowRecv = max(_ShadowReceive, _Shadow2ndReceive);
+                #if defined(LIL_FEATURE_SHADOW_3RD)
+                    maxShadowRecv = max(maxShadowRecv, _Shadow3rdReceive);
+                #endif
+                float stockRecvGate = saturate(maxShadowRecv * 2.0);
+                float3 dirSunCol = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) : float3(0.0, 0.0, 0.0);
+                dirSunCol = lerp(dirSunCol, lilGray(dirSunCol).xxx, mono);
+                float dirSunPeak = max(dirSunCol.r, max(dirSunCol.g, dirSunCol.b));
+                if (stockRecvGate > 0.001 && dirSunPeak > 1e-4)
+                {
+                    float3 safeTotalLight = naIsFinite3(fd.lightColor) ? max(fd.lightColor, 0.0) : float3(0.05, 0.05, 0.05);
+                    float totalLightPeak = max(max(safeTotalLight.r, max(safeTotalLight.g, safeTotalLight.b)), 1e-4);
+                    float directSunShare = saturate(dirSunPeak / totalLightPeak);
+                    float faceDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.90;
+                    float olShadowGate = saturate(max(_NaCastShadowRecv, 0.0) * faceDamp * stockRecvGate * directSunShare * olLightResp);
+                    if (olShadowGate > 0.001)
+                    {
+                        float olWorldAtten = naIsFinite1(fd.attenuation) ? saturate(fd.attenuation) : 1.0;
+                        litWeight *= lerp(1.0, olWorldAtten, olShadowGate);
+                        olWorldShadowAmt = saturate(1.0 - olWorldAtten) * olShadowGate;
+                    }
+                }
+            }
+        #endif
+    #endif
+
     float3 lightRespTint = lerp(_NaOutlineShadowColor.rgb, _NaOutlineLitColor.rgb, litWeight);
     lightRespTint = lerp(lightRespTint, lilGray(lightRespTint).xxx, mono);
-    lineCol *= lerp(float3(1.0, 1.0, 1.0), lightRespTint, saturate(_NaOutlineLightResponse) * nonUnlit);
+    lineCol *= lerp(float3(1.0, 1.0, 1.0), lightRespTint, olLightResp);
+
+    if (olWorldShadowAmt > 0.001)
+    {
+        float3 castTint = naIsFinite3(_NaCastShadowTint.rgb) ? clamp(_NaCastShadowTint.rgb, 0.05, 1.0) : float3(0.44, 0.45, 0.66);
+        castTint = lerp(castTint, lilGray(castTint).xxx, mono);
+        float darkCrush = saturate(-_NaDarkShadowLift);
+        castTint *= (1.0 - darkCrush * 0.85);
+        lineCol = lerp(lineCol, lineCol * castTint, olWorldShadowAmt * 0.65);
+    }
 
     if (_NaOutlineDistFade > 0.001)
     {
@@ -79,8 +127,9 @@ void naApplyColoredOutline(inout lilFragData fd)
 void naApplyOutlineVertexLightsForwardBase(inout lilFragData fd, float hasVertexLights)
 {
     float olML = max(_NaOutlineMultiLight, 0.0);
+    float olEnableLight = saturate(_OutlineEnableLighting);
     float vlGain = max(_VertexLightStrength, 0.0) * 1.18;
-    if (_NaUseColoredOutline < 0.5 || hasVertexLights < 0.5 || _NaUseMultiLight < 0.5 || _NaAddLightVertexPerPixel < 0.5 || olML <= 0.001 || vlGain <= 1e-4)
+    if (_NaUseColoredOutline < 0.5 || hasVertexLights < 0.5 || _NaUseMultiLight < 0.5 || _NaAddLightVertexPerPixel < 0.5 || olML <= 0.001 || vlGain <= 1e-4 || olEnableLight <= 0.001)
     {
         return;
     }
@@ -119,7 +168,7 @@ void naApplyOutlineVertexLightsForwardBase(inout lilFragData fd, float hasVertex
     }
 
     vGlow = lerp(vGlow, lilGray(vGlow), saturate(_MonochromeLighting));
-    vGlow = lerp(vGlow, 0.0, saturate(_AsUnlit));
+    vGlow = lerp(vGlow, 0.0, saturate(_AsUnlit)) * olEnableLight;
 
     float3 outlineBaseTint = saturate(fd.albedo + 0.42);
     float3 safeGlow = naOutlineSoftACES(vGlow * outlineBaseTint) * alphaMask;
@@ -143,8 +192,9 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
     }
 
     // When NaToon Multi-Light is ON (_OutlineBlendOpFA = Add), explicitly zero out ForwardAdd outline
-    // whenever Colored Outline is disabled OR _NaOutlineMultiLight is dialed to 0 -> eliminates 360° additive outline wash!
-    if (_NaUseColoredOutline < 0.5 || _NaOutlineMultiLight <= 0.001)
+    // whenever Colored Outline is disabled, _OutlineEnableLighting == 0 (unlit outline), OR _NaOutlineMultiLight == 0!
+    float olEnableLight = saturate(_OutlineEnableLighting);
+    if (_NaUseColoredOutline < 0.5 || _NaOutlineMultiLight <= 0.001 || olEnableLight <= 0.001)
     {
         fd.col.rgb = float3(0.0, 0.0, 0.0);
         return;
@@ -165,7 +215,7 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
     float thresh = saturate(0.55 - _NaOutlineMultiLightOffset * 0.60);
     float litSideMask = smoothstep(thresh - 0.18, thresh + 0.18, dirAlign);
 
-    float3 lightIn = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) * (shapedDist * effShadow) : float3(0.0, 0.0, 0.0);
+    float3 lightIn = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) * (shapedDist * effShadow * olEnableLight) : float3(0.0, 0.0, 0.0);
     lightIn = lerp(lightIn, lilGray(lightIn), saturate(_MonochromeLighting));
     lightIn = lerp(lightIn, 0.0, saturate(_AsUnlit));
 

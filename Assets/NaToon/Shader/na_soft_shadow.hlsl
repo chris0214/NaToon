@@ -43,94 +43,201 @@ float naReshapeCastShadow(float rawAtten, float sharpness)
 
 #if defined(LIL_BRP)
 
-//------------------------------------------------------------------------------------------------------------------------------
-// Path A: Directional Light Screen-Space Shadow Mask (ForwardBase, SHADOWS_SCREEN)
-//------------------------------------------------------------------------------------------------------------------------------
-#if !defined(LIL_PASS_FORWARDADD) && defined(SHADOWS_SCREEN) && !defined(UNITY_NO_SCREENSPACE_SHADOWS)
-float naSampleDirectionalSoftShadow(float4 shadowCoord, float4 positionCS, float3 positionWS, float centerAtten)
+// Dynamic non-lightmapped objects in Distance Shadowmask (e.g., Queue 3000 Transparent hair/clothes/outlines with LPPV,
+// or GPU-instanced objects) receive neither SHADOWS_SHADOWMASK nor LIGHTMAP_SHADOW_MIXING nor SHADOWS_SCREEN (UnityShadowLibrary.cginc:271-276).
+// Enable safe baked-occlusion resolution whenever LPPV or instanced SHC.w is supported (zero-cost early-out when unity_OcclusionMaskSelector == 0!).
+#if !defined(LIGHTMAP_ON) && (UNITY_LIGHT_PROBE_PROXY_VOLUME || (defined(UNITY_INSTANCING_ENABLED) && defined(UNITY_USE_SHCOEFFS_ARRAYS)))
+    #define NA_HAS_DYN_BAKED_OCC 1
+#endif
+
+// Safe Forward-rendering dynamic-object baked occlusion sampler (0 extra unity_ShadowMask slots on !LIGHTMAP_ON!):
+//   - Guards against unity_OcclusionMaskSelector == (0,0,0,0) (e.g., realtime-only directional light in a Shadowmask scene -> returns 1.0, never false black!)
+//   - Samples LPPV 3D probe occlusion when unity_ProbeVolumeParams.x == 1.0
+//   - Preserves unity_SHC.w for GPU instancing
+//   - Returns 1.0 for standard non-LPPV Light Probes in Forward where Unity C++ already attenuates _LightColor0 on CPU
+//     (avoids Deferred-only unity_ProbesOcclusion which can be zeroed (0,0,0,0) in Forward and cause false-shadowing!)
+float naSampleDynamicBakedOcclusion(float3 positionWS)
 {
-    #if defined(LIGHTMAP_ON)
-        return centerAtten;
-    #else
-    if (_NaSoftShadowMode < 0.5 || _NaSoftShadowRadius <= 0.001 || _NaCastShadowRecv <= 0.001)
+    float maskSum = dot(unity_OcclusionMaskSelector, float4(1.0, 1.0, 1.0, 1.0));
+    if (maskSum <= 1e-4)
     {
-        return centerAtten;
+        return 1.0;
     }
-    #if defined(LIL_FEATURE_SHADOW) && defined(LIL_FEATURE_RECEIVE_SHADOW) && !defined(LIL_LITE) && !defined(LIL_GEM)
-        float naMaxShadowRecv = max(_ShadowReceive, _Shadow2ndReceive);
-        #if defined(LIL_FEATURE_SHADOW_3RD)
-            naMaxShadowRecv = max(naMaxShadowRecv, _Shadow3rdReceive);
-        #endif
-        if (!_UseShadow || naMaxShadowRecv <= 0.001) return centerAtten;
+
+    #if UNITY_LIGHT_PROBE_PROXY_VOLUME
+        if (unity_ProbeVolumeParams.x == 1.0)
+        {
+            return saturate(dot(LPPV_SampleProbeOcclusion(positionWS), unity_OcclusionMaskSelector));
+        }
     #endif
 
-    // Always derive screen UV via ComputeScreenPos(positionWS) rather than shadowCoord.xy / shadowCoord.w:
-    // under SHADOWS_SHADOWMASK (AutoLight.cginc:132), shadowCoord.xy holds lightmapUV (0,0) instead of screenPos!
-    float2 centerUV = naWorldToScreenUV(positionWS);
-    float2 baseUV = centerUV;
-    float2 invScreen = rcp(max(LIL_SCREENPARAMS.xy, float2(1.0, 1.0)));
+    #if defined(UNITY_INSTANCING_ENABLED) && defined(UNITY_USE_SHCOEFFS_ARRAYS)
+        return saturate(unity_SHC.w);
+    #else
+        return 1.0;
+    #endif
+}
 
-    float fragEyeDepth = naWorldToEyeDepth(positionWS);
-    bool hasDepth = naHasDepthTex();
-    float centerEyeDepth = hasDepth ? naSampleEyeDepthUV(centerUV) : fragEyeDepth;
-
-    // Resolution & distance adaptive pixel radius so softness feels consistent at close-up and mid-range.
-    float resScale = LIL_SCREENPARAMS.y / 1080.0;
-    float distScale = (_NaSoftShadowMode > 1.5) ? clamp(1.35 / max(fragEyeDepth, 0.50), 0.65, 1.85) : 1.0;
-    float penumbraScale = (_NaSoftShadowMode > 1.5) ? (1.0 + _NaSoftShadowPenumbra * 1.15) : 1.0;
-    float pixelRadius = _NaSoftShadowRadius * 1.65 * resScale * distScale * penumbraScale;
-
-    // High Mode upgraded to 16-tap Depth-Aware Bilateral Vogel Disk for ultra-clean denoising before Sigmoid reshaping!
-    int sampleCount = (_NaSoftShadowMode > 1.5) ? 16 : 6;
-    float phi = naInterleavedGradientNoise(positionCS.xy) * (2.0 * NA_PI);
-
-    // Distance-adapted bilateral sensitivity stops shadows leaking across silhouettes while staying silky on curved skin
-    float bilateralScale = clamp(28.0 / max(fragEyeDepth * 0.65, 0.45), 14.0, 48.0);
-    float rawCenter = UNITY_SAMPLE_SCREEN_SHADOW(_ShadowMapTexture, float4(naClampStereoUV(baseUV), 0.0, 1.0));
-    float accumShadow = rawCenter * 0.35;
-    float accumWeight = 0.35;
-
-    [loop]
-    for (int i = 0; i < sampleCount; i++)
-    {
-        float2 disk = naVogelDiskSample(i, sampleCount, phi);
-        float2 offsetUV = naScaleStereoUVOffset(disk * pixelRadius * invScreen);
-        float2 sampleUV = naClampStereoUV(baseUV + offsetUV);
-        float s = UNITY_SAMPLE_SCREEN_SHADOW(_ShadowMapTexture, float4(sampleUV, 0.0, 1.0));
-
-        float w = 1.0;
-        if (hasDepth)
-        {
-            float sampleEyeDepth = naSampleEyeDepthUV(centerUV + offsetUV);
-            float depthDelta = abs(sampleEyeDepth - centerEyeDepth);
-            w = exp(-depthDelta * bilateralScale);
-        }
-
-        accumShadow += s * w;
-        accumWeight += w;
-    }
-
-    float pcfRealtime = accumShadow / max(accumWeight, 1e-4);
-    float zDist = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
-    float fadeDist = UnityComputeShadowFadeDistance(positionWS, zDist);
-    float rtToBakedFade = UnityComputeShadowFade(fadeDist);
-    float bakedOcc = UnitySampleBakedOcclusion(float2(0.0, 0.0), positionWS);
-    return UnityMixRealtimeAndBakedShadows(pcfRealtime, bakedOcc, rtToBakedFade);
+//------------------------------------------------------------------------------------------------------------------------------
+// Stereo-Safe Zero-Gradient Screen-Space Shadow Sampler (eliminates D3D11 gradient-in-loop warning X3570!)
+//------------------------------------------------------------------------------------------------------------------------------
+#if !defined(LIL_PASS_FORWARDADD) && defined(SHADOWS_SCREEN) && !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+float naSampleScreenShadowLod(float2 uv)
+{
+    #if defined(UNITY_STEREO_INSTANCING_ENABLED) || defined(UNITY_STEREO_MULTIVIEW_ENABLED)
+        return UNITY_SAMPLE_TEX2DARRAY_LOD(_ShadowMapTexture, float3(uv, (float)unity_StereoEyeIndex), 0.0).r;
+    #else
+        return tex2Dlod(_ShadowMapTexture, float4(uv, 0.0, 0.0)).r;
     #endif
 }
 #endif
 
-// Shared ForwardAdd local shadow fade & baked shadowmask mixer (used by both Spot and Point soft shadows)
-#if defined(LIL_PASS_FORWARDADD) && ((defined(SPOT) && defined(SHADOWS_DEPTH)) || defined(SHADOWS_CUBE))
-float naMixLocalShadowWithFadeAndBaked(float rawShadow, float3 positionWS, float2 uv1)
+//------------------------------------------------------------------------------------------------------------------------------
+// Path A: Directional Light Shadow Sampler (ForwardBase, SHADOWS_SCREEN, !LIGHTMAP_ON — desktop screen-space AND mobile native-depth!)
+//------------------------------------------------------------------------------------------------------------------------------
+#if !defined(LIL_PASS_FORWARDADD) && defined(SHADOWS_SCREEN) && !defined(LIGHTMAP_ON)
+// Lightweight 1-tap directional shadow + dynamic baked occlusion mixer (used by Outline pass so dynamic outlines never bind unity_ShadowMask
+// and never read corrupted half-precision _ShadowCoord on UNITY_NO_SCREENSPACE_SHADOWS!)
+float naSampleOutlineDirectionalShadow(float3 positionWS)
 {
-    float rtShadow = lerp(_LightShadowData.r, 1.0, rawShadow);
     float zDist = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
     float fadeDist = UnityComputeShadowFadeDistance(positionWS, zDist);
     float rtToBakedFade = UnityComputeShadowFade(fadeDist);
-    float2 lmUV = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
-    float bakedOcc = UnitySampleBakedOcclusion(lmUV, positionWS);
-    return UnityMixRealtimeAndBakedShadows(rtShadow, bakedOcc, rtToBakedFade);
+    float bakedOcc = naSampleDynamicBakedOcclusion(positionWS);
+    if (rtToBakedFade >= 0.999)
+    {
+        return bakedOcc;
+    }
+    #if !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+        float rawCenter = naSampleScreenShadowLod(naClampStereoUV(naWorldToScreenUV(positionWS)));
+    #else
+        float rawCenter = unitySampleShadow(mul(unity_WorldToShadow[0], unityShadowCoord4(positionWS, 1.0)));
+    #endif
+    return UnityMixRealtimeAndBakedShadows(rawCenter, bakedOcc, rtToBakedFade);
+}
+
+float naSampleDirectionalSoftShadow(float4 shadowCoord, float4 positionCS, float3 positionWS, out float outRtAtten, out float outBakedOcc, out float outRtFade)
+{
+    float zDist = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
+    float fadeDist = UnityComputeShadowFadeDistance(positionWS, zDist);
+    float rtToBakedFade = UnityComputeShadowFade(fadeDist);
+    float bakedOcc = naSampleDynamicBakedOcclusion(positionWS);
+    outBakedOcc = bakedOcc;
+    outRtFade = rtToBakedFade;
+
+    // Beyond realtime shadow distance, realtime contributes 0 in both Shadowmask and Distance Shadowmask -> skip all shadow fetches!
+    if (rtToBakedFade >= 0.999)
+    {
+        outRtAtten = 1.0;
+        return bakedOcc;
+    }
+
+    #if defined(UNITY_NO_SCREENSPACE_SHADOWS)
+        // Mobile / Quest / OpenGLES native-depth path: compute shadow coord directly from positionWS (immune to half-precision atlas UV _ShadowCoord!)
+        float rtNative = unitySampleShadow(mul(unity_WorldToShadow[0], unityShadowCoord4(positionWS, 1.0)));
+        outRtAtten = saturate(rtNative);
+        return UnityMixRealtimeAndBakedShadows(rtNative, bakedOcc, rtToBakedFade);
+    #else
+        // Always derive screen UV via ComputeScreenPos(positionWS) rather than shadowCoord.xy / shadowCoord.w:
+        // under SHADOWS_SHADOWMASK (AutoLight.cginc:132), shadowCoord.xy holds lightmapUV (0,0) instead of screenPos!
+        float2 centerUV = naWorldToScreenUV(positionWS);
+        float2 baseUV = centerUV;
+        float rawCenter = naSampleScreenShadowLod(naClampStereoUV(baseUV));
+
+        bool skipSoftPcf = (_NaSoftShadowMode < 0.5 || _NaSoftShadowRadius <= 0.001 || _NaCastShadowRecv <= 0.001);
+        #if defined(LIL_FEATURE_SHADOW) && defined(LIL_FEATURE_RECEIVE_SHADOW) && !defined(LIL_LITE) && !defined(LIL_GEM)
+            float naMaxShadowRecv = max(_ShadowReceive, _Shadow2ndReceive);
+            #if defined(LIL_FEATURE_SHADOW_3RD)
+                naMaxShadowRecv = max(naMaxShadowRecv, _Shadow3rdReceive);
+            #endif
+            if (!_UseShadow || naMaxShadowRecv <= 0.001) skipSoftPcf = true;
+        #endif
+        if (skipSoftPcf)
+        {
+            outRtAtten = saturate(rawCenter);
+            return UnityMixRealtimeAndBakedShadows(rawCenter, bakedOcc, rtToBakedFade);
+        }
+
+        float2 invScreen = rcp(max(LIL_SCREENPARAMS.xy, float2(1.0, 1.0)));
+
+        float fragEyeDepth = naWorldToEyeDepth(positionWS);
+        bool hasDepth = naHasDepthTex();
+        float centerEyeDepth = hasDepth ? naSampleEyeDepthUV(centerUV) : fragEyeDepth;
+
+        // Resolution & distance adaptive pixel radius so softness feels consistent at close-up and mid-range.
+        float resScale = LIL_SCREENPARAMS.y / 1080.0;
+        float distScale = (_NaSoftShadowMode > 1.5) ? clamp(1.35 / max(fragEyeDepth, 0.50), 0.65, 1.85) : 1.0;
+        float penumbraScale = (_NaSoftShadowMode > 1.5) ? (1.0 + _NaSoftShadowPenumbra * 1.15) : 1.0;
+        float pixelRadius = _NaSoftShadowRadius * 1.65 * resScale * distScale * penumbraScale;
+
+        // High Mode upgraded to 16-tap Depth-Aware Bilateral Vogel Disk for ultra-clean denoising before Sigmoid reshaping!
+        int sampleCount = (_NaSoftShadowMode > 1.5) ? 16 : 6;
+        float phi = naInterleavedGradientNoise(positionCS.xy) * (2.0 * NA_PI);
+
+        // Distance-adapted bilateral sensitivity stops shadows leaking across silhouettes while staying silky on curved skin
+        float bilateralScale = clamp(28.0 / max(fragEyeDepth * 0.65, 0.45), 14.0, 48.0);
+        float accumShadow = rawCenter * 0.35;
+        float accumWeight = 0.35;
+
+        [loop]
+        for (int i = 0; i < sampleCount; i++)
+        {
+            float2 disk = naVogelDiskSample(i, sampleCount, phi);
+            float2 offsetUV = naScaleStereoUVOffset(disk * pixelRadius * invScreen);
+            float2 sampleUV = naClampStereoUV(baseUV + offsetUV);
+            float s = naSampleScreenShadowLod(sampleUV);
+
+            float w = 1.0;
+            if (hasDepth)
+            {
+                float sampleEyeDepth = naSampleEyeDepthUV(centerUV + offsetUV);
+                float depthDelta = abs(sampleEyeDepth - centerEyeDepth);
+                w = exp(-depthDelta * bilateralScale);
+            }
+
+            accumShadow += s * w;
+            accumWeight += w;
+        }
+
+        float pcfRealtime = accumShadow / max(accumWeight, 1e-4);
+        outRtAtten = saturate(pcfRealtime);
+        return UnityMixRealtimeAndBakedShadows(pcfRealtime, bakedOcc, rtToBakedFade);
+    #endif
+}
+#endif
+
+// Shared ForwardAdd baked occlusion & realtime/baked shadow mixer (used by ALL softness modes 0/1/2, Outline, Spot, Point, Directional!)
+// NOTE: Per UnityShadowLibrary.cginc:261-264, Unity NEVER defines LIGHTMAP_ON in ForwardAdd — it sets SHADOWS_SHADOWMASK on static lightmapped
+// receivers and LIGHTMAP_SHADOW_MIXING (without SHADOWS_SHADOWMASK) on dynamic receivers!
+#if defined(LIL_PASS_FORWARDADD)
+float naSampleForwardAddBakedOcclusion(float2 uv1, float3 positionWS)
+{
+    float maskSum = dot(unity_OcclusionMaskSelector, float4(1.0, 1.0, 1.0, 1.0));
+    if (maskSum <= 1e-4)
+    {
+        return 1.0;
+    }
+    #if defined(SHADOWS_SHADOWMASK)
+        float2 lmUV = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+        return saturate(UnitySampleBakedOcclusion(lmUV, positionWS));
+    #else
+        return naSampleDynamicBakedOcclusion(positionWS);
+    #endif
+}
+
+float naMixForwardAddRealtimeAndBaked(float rtShadowWithStrength, float3 positionWS, float2 uv1)
+{
+    float zDist = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
+    float fadeDist = UnityComputeShadowFadeDistance(positionWS, zDist);
+    float rtToBakedFade = UnityComputeShadowFade(fadeDist);
+    float bakedOcc = naSampleForwardAddBakedOcclusion(uv1, positionWS);
+    return saturate(UnityMixRealtimeAndBakedShadows(rtShadowWithStrength, bakedOcc, rtToBakedFade));
+}
+
+float naMixLocalShadowWithFadeAndBaked(float rawShadow, float3 positionWS, float2 uv1)
+{
+    float rtShadow = lerp(_LightShadowData.r, 1.0, rawShadow);
+    return naMixForwardAddRealtimeAndBaked(rtShadow, positionWS, uv1);
 }
 #endif
 
@@ -161,7 +268,7 @@ float naSampleSpotCompare(float2 uv, float compareZ)
     #if defined(SHADOWS_NATIVE)
         return UNITY_SAMPLE_SHADOW(_ShadowMapTexture, float3(uv, compareZ));
     #else
-        float d = UNITY_SAMPLE_DEPTH(tex2D(_ShadowMapTexture, uv));
+        float d = UNITY_SAMPLE_DEPTH(tex2Dlod(_ShadowMapTexture, float4(uv, 0.0, 0.0)));
         #if defined(UNITY_REVERSED_Z)
             return step(d, compareZ);
         #else
@@ -175,6 +282,13 @@ float naSampleSpotSoftShadow(float4 shadowCoord, float4 positionCS, float3 posit
     if (_NaSoftShadowMode < 0.5 || _NaSoftShadowRadius <= 0.001 || _NaAddLightShadowStr <= 0.001)
     {
         return origShadow;
+    }
+
+    float zDistEarly = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
+    float fadeDistEarly = UnityComputeShadowFadeDistance(positionWS, zDistEarly);
+    if (UnityComputeShadowFade(fadeDistEarly) >= 0.999)
+    {
+        return naSampleForwardAddBakedOcclusion(uv1, positionWS);
     }
 
     float invW = rcp(max(shadowCoord.w, 1e-5));
@@ -271,6 +385,13 @@ float naSamplePointSoftShadow(float3 vec, float4 positionCS, float3 positionWS, 
         return origShadow;
     }
 
+    float zDistEarly = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
+    float fadeDistEarly = UnityComputeShadowFadeDistance(positionWS, zDistEarly);
+    if (UnityComputeShadowFade(fadeDistEarly) >= 0.999)
+    {
+        return naSampleForwardAddBakedOcclusion(uv1, positionWS);
+    }
+
     float vecLen = length(vec);
     if (vecLen <= 1e-4)
     {
@@ -323,14 +444,115 @@ float naSamplePointSoftShadow(float3 vec, float4 positionCS, float3 positionWS, 
 #endif // LIL_BRP
 
 //------------------------------------------------------------------------------------------------------------------------------
+// Static Subtractive Lightmap Resolver (LIGHTMAP_ON + LIGHTMAP_SHADOW_MIXING without SHADOWS_SHADOWMASK):
+// Preserves the true baked lightmap (dim baked shadows & indirect bounce) as baseline instead of stock lilToon's
+// max(sun, lightmapColor), combines any live VRC Light Volume diffuse cleanly WITHOUT adding the baked sun back,
+// and subtracts ONLY the realtime-occluded direct sun contribution via Unity's official formula when SHADOWS_SCREEN is active!
+//------------------------------------------------------------------------------------------------------------------------------
+#if !defined(LIL_PASS_FORWARDADD) && defined(LIL_BRP) && defined(LIGHTMAP_ON) && defined(LIGHTMAP_SHADOW_MIXING) && !defined(SHADOWS_SHADOWMASK)
+void naResolveStaticSubtractiveLighting(inout lilFragData fd, float3 liveVolumeCol, out float outRtAtten)
+{
+    outRtAtten = 1.0;
+    float3 bakedLm = lilGetLightMapColor(fd.uv1, fd.uv2);
+    float3 finalLm = bakedLm;
+    #if defined(SHADOWS_SCREEN)
+        float zDist = dot(_WorldSpaceCameraPos.xyz - fd.positionWS, UNITY_MATRIX_V[2].xyz);
+        float fadeDist = UnityComputeShadowFadeDistance(fd.positionWS, zDist);
+        float rtToBakedFade = UnityComputeShadowFade(fadeDist);
+        #if !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+            float rtShadow = naSampleScreenShadowLod(naClampStereoUV(naWorldToScreenUV(fd.positionWS)));
+        #else
+            float rtShadow = unitySampleShadow(mul(unity_WorldToShadow[0], unityShadowCoord4(fd.positionWS, 1.0)));
+        #endif
+        outRtAtten = saturate(rtShadow + rtToBakedFade);
+        float3 Nsub = naSafeNormalize(fd.N, float3(0.0, 1.0, 0.0));
+        float3 Lsub = naSafeNormalize(_WorldSpaceLightPos0.xyz, float3(0.0, 1.0, 0.0));
+        float ndotlSub = saturate(dot(Nsub, Lsub));
+        float3 dirLightCol = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) : float3(0.0, 0.0, 0.0);
+        float3 estDirect = ndotlSub * (1.0 - outRtAtten) * dirLightCol;
+        float3 subtracted = max(bakedLm - estDirect, unity_ShadowColor.rgb);
+        float3 rtSubLm = lerp(subtracted, bakedLm, _LightShadowData.x);
+        finalLm = min(bakedLm, rtSubLm);
+    #endif
+    if (naIsFinite3(liveVolumeCol))
+    {
+        finalLm = max(finalLm, max(liveVolumeCol, 0.0));
+    }
+    LIL_CORRECT_LIGHTCOLOR_PS(finalLm);
+    fd.lightColor = finalLm;
+}
+#endif
+
+//------------------------------------------------------------------------------------------------------------------------------
+// Unified ForwardBase World Shadow Resolver (used ONCE per fragment by BOTH Body and Colored Outline passes!):
+//   - Realtime Directional Shadows (SHADOWS_SCREEN, both screen-space AND mobile UNITY_NO_SCREENSPACE_SHADOWS)
+//   - Static Lightmapped Shadowmask / Distance Shadowmask (LIGHTMAP_ON + SHADOWS_SHADOWMASK with proper unity_LightmapST & all 4 RGBA channels)
+//   - Static Lightmapped Baked Indirect (LIGHTMAP_ON + SHADOWS_SCREEN without SHADOWS_SHADOWMASK/LIGHTMAP_SHADOW_MIXING)
+//   - Dynamic Avatar LPPV / Instanced Probe Occlusion in Mixed Shadowmask & Subtractive worlds even without SHADOWS_SCREEN
+//   - Uses insert-time LIL_FEATURE_OUTLINE_RECEIVE_SHADOW (never late-defined LIL_V2F_SHADOW!) to avoid include-order traps
+//------------------------------------------------------------------------------------------------------------------------------
+#if !defined(LIL_PASS_FORWARDADD)
+float naResolveForwardBaseWorldShadow(float2 uv1, float3 positionWS, float baseAtten)
+{
+    float atten = naIsFinite1(baseAtten) ? saturate(baseAtten) : 1.0;
+
+    #if defined(LIL_BRP)
+        #if defined(SHADOWS_SHADOWMASK)
+            #if defined(LIGHTMAP_ON)
+                float maskSum = dot(unity_OcclusionMaskSelector, float4(1.0, 1.0, 1.0, 1.0));
+                float2 lmUV = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+                float bakedOcc = (maskSum > 1e-4) ? saturate(UnitySampleBakedOcclusion(lmUV, positionWS)) : 1.0;
+                #if defined(SHADOWS_SCREEN)
+                    float zDist = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
+                    float fadeDist = UnityComputeShadowFadeDistance(positionWS, zDist);
+                    float rtToBakedFade = UnityComputeShadowFade(fadeDist);
+                    #if !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+                        float rtShadow = naSampleScreenShadowLod(naClampStereoUV(naWorldToScreenUV(positionWS)));
+                    #else
+                        float rtShadow = unitySampleShadow(mul(unity_WorldToShadow[0], unityShadowCoord4(positionWS, 1.0)));
+                    #endif
+                    atten = saturate(UnityMixRealtimeAndBakedShadows(rtShadow, bakedOcc, rtToBakedFade));
+                #else
+                    atten = bakedOcc;
+                #endif
+            #elif !defined(SHADOWS_SCREEN)
+                atten = min(atten, naSampleDynamicBakedOcclusion(positionWS));
+            #elif defined(LIL_OUTLINE) && !defined(LIL_FEATURE_OUTLINE_RECEIVE_SHADOW)
+                atten = naSampleOutlineDirectionalShadow(positionWS);
+            #endif
+        #elif defined(LIGHTMAP_ON) && defined(SHADOWS_SCREEN) && !defined(LIGHTMAP_SHADOW_MIXING)
+            // Static Baked Indirect with realtime directional shadows (neither Shadowmask nor Subtractive):
+            // sample realtime directional shadow directly with proper shadow-distance fade!
+            float zDist = dot(_WorldSpaceCameraPos.xyz - positionWS, UNITY_MATRIX_V[2].xyz);
+            float fadeDist = UnityComputeShadowFadeDistance(positionWS, zDist);
+            float rtToBakedFade = UnityComputeShadowFade(fadeDist);
+            #if !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+                float rtShadow = naSampleScreenShadowLod(naClampStereoUV(naWorldToScreenUV(positionWS)));
+            #else
+                float rtShadow = unitySampleShadow(mul(unity_WorldToShadow[0], unityShadowCoord4(positionWS, 1.0)));
+            #endif
+            atten = saturate(UnityMixRealtimeAndBakedShadows(rtShadow, 1.0, rtToBakedFade));
+        #elif (defined(LIGHTMAP_SHADOW_MIXING) || defined(NA_HAS_DYN_BAKED_OCC)) && !defined(LIGHTMAP_ON) && !defined(SHADOWS_SCREEN)
+            atten = min(atten, naSampleDynamicBakedOcclusion(positionWS));
+        #elif defined(LIL_OUTLINE) && !defined(LIL_FEATURE_OUTLINE_RECEIVE_SHADOW) && defined(SHADOWS_SCREEN) && !defined(LIGHTMAP_ON)
+            atten = naSampleOutlineDirectionalShadow(positionWS);
+        #endif
+    #endif
+
+    return atten;
+}
+#endif
+
+//------------------------------------------------------------------------------------------------------------------------------
 // Decoupled Cast/Self-Shadow Layering for ForwardBase:
 //   - Slope-scale grazing-angle anti-acne protection (eliminates raw shadowmap stair-stripes on grazing sleeves/cheeks)
-//   - Sigmoid anime shadow edge clarity reshaping (_NaCastShadowSharpness)
-//   - Cast-shadow terminator warm coral/orange SSS edge (_NaCastShadowEdgeSSS + _NaCastShadowEdgeColor)
+//   - Sigmoid anime shadow edge clarity reshaping (_NaCastShadowSharpness — unmixed realtime shadow or static shadowmask ONLY!)
+//   - Cast-shadow terminator warm coral/orange SSS edge (_NaCastShadowEdgeSSS — derived strictly from unmixed spatial edges,
+//     so uniform LPPV occlusion during Distance Shadowmask partial fade or regular Shadowmask NEVER produces a false coral band!)
 //   - Shadow saturation purification (_NaCastShadowSatPurify) so cast shadows stay luminous and never muddy grey!
 //------------------------------------------------------------------------------------------------------------------------------
 #if !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
-void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float3 origL, float unlitKeep)
+void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep)
 {
     if (softCastAtten >= 0.999 || unlitKeep <= 0.001)
     {
@@ -382,7 +604,37 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float grazingGuard = smoothstep(-0.14, 0.14, dot(N, sunL));
 
         float rawAtten = saturate(softCastAtten);
-        float shapedAtten = naReshapeCastShadow(rawAtten, _NaCastShadowSharpness);
+        // Derive Sigmoid reshaping & coral SSS strictly from true spatial shadow edges (never from uniform LPPV probe occlusion!):
+        //   - LIGHTMAP_ON: static shadowmask / realtime shadow are both true 2D spatial maps -> reshape & edge-SSS rawAtten directly
+        //   - !LIGHTMAP_ON && SHADOWS_SCREEN (BRP): reshape UNMIXED rtAtten FIRST, then re-mix with bakedOcc via UnityMixRealtimeAndBakedShadows!
+        //     Edge SSS reads strictly from unmixed (rtAtten, shapedRt) weighted by (1 - rtFade) * bakedOcc ->
+        //     zero false coral band on uniform LPPV occlusion during partial Distance Shadowmask fade OR regular Shadowmask at fade=0!
+        //   - Pure LPPV (!SHADOWS_SCREEN && !LIGHTMAP_ON): zero reshaping, zero coral band
+        float shapedAtten = rawAtten;
+        float edgeRawAtten = 1.0;
+        float edgeShapedAtten = 1.0;
+        float spatialEdgeWeight = 0.0;
+        #if defined(LIGHTMAP_ON)
+            shapedAtten = naReshapeCastShadow(rawAtten, _NaCastShadowSharpness);
+            edgeRawAtten = rawAtten;
+            edgeShapedAtten = shapedAtten;
+            spatialEdgeWeight = 1.0;
+        #elif defined(SHADOWS_SCREEN) && defined(LIL_BRP)
+            float safeRt = saturate(rtAtten);
+            float safeBaked = saturate(bakedOcc);
+            float safeFade = saturate(rtFade);
+            float shapedRt = naReshapeCastShadow(safeRt, _NaCastShadowSharpness);
+            shapedAtten = saturate(UnityMixRealtimeAndBakedShadows(shapedRt, safeBaked, safeFade));
+            edgeRawAtten = safeRt;
+            edgeShapedAtten = shapedRt;
+            spatialEdgeWeight = saturate(1.0 - safeFade) * safeBaked;
+        #elif defined(SHADOWS_SCREEN)
+            shapedAtten = naReshapeCastShadow(rawAtten, _NaCastShadowSharpness);
+            edgeRawAtten = rawAtten;
+            edgeShapedAtten = shapedAtten;
+            spatialEdgeWeight = 1.0;
+        #endif
+
         float effAtten = lerp(1.0, shapedAtten, grazingGuard);
 
         float castAmt = saturate(1.0 - effAtten);
@@ -408,25 +660,27 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float3 shadowedCol = lerp(curCol, curCol * castTint, mixAmt);
 
         // Cast-Shadow Terminator Warm Subsurface Scattering Red/Coral Edge:
-        // Strictly scaled by actual directional sun radiance (dirSunCol) & daylight energy gate -> ZERO dim-room red glow!
-        float edgeStr = max(_NaCastShadowEdgeSSS, 0.0);
-        float edgeSunGate = smoothstep(0.08, 0.55, dirSunPeak) * sunPresence;
-        if (edgeStr > 0.001 && edgeSunGate > 0.001)
-        {
-            float rawPenumbra = saturate(rawAtten * (1.0 - rawAtten) * 4.0);
-            float shpPenumbra = saturate(shapedAtten * (1.0 - shapedAtten) * 4.0);
-            // Bias slightly toward the shadow-entry side (rawAtten ~ 0.35..0.62) for genuine light-bleed-into-shadow feel
-            float entryBias = smoothstep(0.06, 0.48, rawAtten) * smoothstep(0.96, 0.48, rawAtten) * 1.15;
-            float sssRibbon = saturate(max(shpPenumbra, max(rawPenumbra * 0.80, entryBias * 0.72))) * grazingGuard * litMask;
-            float faceEdgeDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.52;
-            float3 edgeCol = naIsFinite3(_NaCastShadowEdgeColor.rgb) ? max(_NaCastShadowEdgeColor.rgb, 0.0) : float3(1.0, 0.42, 0.28);
-            edgeCol = lerp(edgeCol, lilGray(edgeCol).xxx, mono);
-            float ribbonWeight = saturate(sssRibbon * edgeStr * saturate(effRecv) * faceEdgeDamp * edgeSunGate * 0.72);
+        // Strictly derived from unmixed spatial edge (edgeRawAtten / edgeShapedAtten) & weighted by spatialEdgeWeight!
+        #if defined(SHADOWS_SCREEN) || defined(LIGHTMAP_ON)
+            float edgeStr = max(_NaCastShadowEdgeSSS, 0.0);
+            float edgeSunGate = smoothstep(0.08, 0.55, dirSunPeak) * sunPresence * spatialEdgeWeight;
+            if (edgeStr > 0.001 && edgeSunGate > 0.001)
+            {
+                float rawPenumbra = saturate(edgeRawAtten * (1.0 - edgeRawAtten) * 4.0);
+                float shpPenumbra = saturate(edgeShapedAtten * (1.0 - edgeShapedAtten) * 4.0);
+                // Bias slightly toward the shadow-entry side (edgeRawAtten ~ 0.35..0.62) for genuine light-bleed-into-shadow feel
+                float entryBias = smoothstep(0.06, 0.48, edgeRawAtten) * smoothstep(0.96, 0.48, edgeRawAtten) * 1.15;
+                float sssRibbon = saturate(max(shpPenumbra, max(rawPenumbra * 0.80, entryBias * 0.72))) * grazingGuard * litMask;
+                float faceEdgeDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.52;
+                float3 edgeCol = naIsFinite3(_NaCastShadowEdgeColor.rgb) ? max(_NaCastShadowEdgeColor.rgb, 0.0) : float3(1.0, 0.42, 0.28);
+                edgeCol = lerp(edgeCol, lilGray(edgeCol).xxx, mono);
+                float ribbonWeight = saturate(sssRibbon * edgeStr * saturate(effRecv) * faceEdgeDamp * edgeSunGate * 0.72);
 
-            float3 sunSssLight = min(dirSunCol, _LightMaxLimit);
-            shadowedCol = lerp(shadowedCol, shadowedCol * (edgeCol * 1.20), ribbonWeight * 0.55)
-                        + fd.albedo * edgeCol * sunSssLight * (ribbonWeight * 0.16);
-        }
+                float3 sunSssLight = min(dirSunCol, _LightMaxLimit);
+                shadowedCol = lerp(shadowedCol, shadowedCol * (edgeCol * 1.20), ribbonWeight * 0.55)
+                            + fd.albedo * edgeCol * sunSssLight * (ribbonWeight * 0.16);
+            }
+        #endif
 
         if (naIsFinite3(shadowedCol))
         {

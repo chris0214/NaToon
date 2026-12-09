@@ -236,21 +236,27 @@ uniform float4 _UdonPointLightVolumeCustomID[VRCLV_MAX_LIGHTS_COUNT];
 
 // Main 3D Texture atlas
 uniform Texture3D _UdonLightVolume;
-uniform SamplerState sampler_UdonLightVolume;
 // First elements must be cubemap faces (6 face textures per cubemap). Other textures follow.
 uniform Texture2DArray _UdonPointLightVolumeTexture;
 uniform SamplerState sampler_UdonPointLightVolumeTexture;
 // First elements are baked shadow cubemap faces, 6 face textures per cubemap.
 uniform Texture2DArray _UdonPointLightVolumeShadowTexture;
-uniform SamplerState sampler_UdonPointLightVolumeShadowTexture;
 #if VRCLV_CLUSTERING_SUPPORTED
 uniform Texture2D<int4> _UdonClusterMask;
 #endif
-// Samples textures using mip 0. Shadow maps keep their own sampler state so they always use the shadow texture wrap mode.
+// Samples textures using mip 0. When LV_SHARED_CLAMP_SAMPLER is defined by the host shader (linear-clamp),
+// reuse it for 3D light volume and EVSM shadow sampling to stay strictly within D3D11 ps_4_0 16-sampler limits.
+#ifdef LV_SHARED_CLAMP_SAMPLER
+#define LV_SAMPLE(tex, uvw) tex.SampleLevel(LV_SHARED_CLAMP_SAMPLER, uvw, 0)
+#define LV_SAMPLE_SHADOW(uvw) _UdonPointLightVolumeShadowTexture.SampleLevel(LV_SHARED_CLAMP_SAMPLER, uvw, 0)
+#else
+uniform SamplerState sampler_UdonLightVolume;
+uniform SamplerState sampler_UdonPointLightVolumeShadowTexture;
 #define LV_SAMPLE(tex, uvw) tex.SampleLevel(sampler_UdonLightVolume, uvw, 0)
+#define LV_SAMPLE_SHADOW(uvw) _UdonPointLightVolumeShadowTexture.SampleLevel(sampler_UdonPointLightVolumeShadowTexture, uvw, 0)
+#endif
 #define LV_SAMPLE_POINT(uvw) _UdonPointLightVolumeTexture.SampleLevel(sampler_UdonPointLightVolumeTexture, uvw, 0)
 #define LV_SAMPLE_POINT_LOD(uvw, lod) _UdonPointLightVolumeTexture.SampleLevel(sampler_UdonPointLightVolumeTexture, uvw, lod)
-#define LV_SAMPLE_SHADOW(uvw) _UdonPointLightVolumeShadowTexture.SampleLevel(sampler_UdonPointLightVolumeShadowTexture, uvw, 0)
 
 #else
 

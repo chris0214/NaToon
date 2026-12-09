@@ -28,6 +28,19 @@
 #if defined(LIL_FEATURE_Main3rdDissolveNoiseMask)
     #undef LIL_FEATURE_Main3rdDissolveNoiseMask
 #endif
+#if defined(LIGHTMAP_ON) && (defined(SHADOWS_SHADOWMASK) || defined(SHADOWS_SCREEN))
+    // Static lightmapped world props bind unity_Lightmap (+1), unity_ShadowMask (+1), and optionally unity_DynamicLightmap (+1);
+    // reclaim hair-only anisotropy mask slots exclusively on LIGHTMAP_ON variants so CutoutOutline stays <=64 on D3D11!
+    #if defined(LIL_FEATURE_AnisotropyScaleMask)
+        #undef LIL_FEATURE_AnisotropyScaleMask
+    #endif
+    #if defined(LIL_FEATURE_AnisotropyShiftNoiseMask)
+        #undef LIL_FEATURE_AnisotropyShiftNoiseMask
+    #endif
+    #if defined(DYNAMICLIGHTMAP_ON) && defined(LIL_FEATURE_AnisotropyTangentMap)
+        #undef LIL_FEATURE_AnisotropyTangentMap
+    #endif
+#endif
 #if defined(LIL_BRP) && defined(LIL_GET_ENVIRONMENT_REFLECTION)
     float3 naGetEnvReflectionSingleProbe(float3 viewDirection, float3 normalDirection, float perceptualRoughness, float3 positionWS)
     {
@@ -134,19 +147,19 @@
                     BRPShadowCoords brpShadowCoords; \
                     brpShadowCoords.pos = i.positionCS; \
                     LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                    LIL_TRANSFER_SHADOW(fd,fd.uv1,brpShadowCoords) \
+                    float4 naSpotCoord = mul(unity_WorldToShadow[0], float4(i.positionWS.xyz, 1.0)); \
                     naAddDistAtten = (brpShadowCoords._LightCoord.z > 0) * UnitySpotCookie(brpShadowCoords._LightCoord) * UnitySpotAttenuate(brpShadowCoords._LightCoord.xyz); \
-                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : UNITY_SHADOW_ATTENUATION(brpShadowCoords, i.positionWS); \
+                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naMixForwardAddRealtimeAndBaked(UnitySampleShadowmap(naSpotCoord), i.positionWS, fd.uv1); \
                     atten = naAddDistAtten * naAddShadowAtten
             #else
                 #define LIL_LIGHT_ATTENUATION(atten,i) \
                     BRPShadowCoords brpShadowCoords; \
                     brpShadowCoords.pos = i.positionCS; \
                     LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                    LIL_TRANSFER_SHADOW(fd,fd.uv1,brpShadowCoords) \
+                    float4 naSpotCoord = mul(unity_WorldToShadow[0], float4(i.positionWS.xyz, 1.0)); \
                     naAddDistAtten = (brpShadowCoords._LightCoord.z > 0) * UnitySpotCookie(brpShadowCoords._LightCoord) * UnitySpotAttenuate(brpShadowCoords._LightCoord.xyz); \
                     if (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) { naAddShadowAtten = 1.0; } \
-                    else { float naOrigSpotShad = UNITY_SHADOW_ATTENUATION(brpShadowCoords, i.positionWS); naAddShadowAtten = (_NaSoftShadowMode > 0.5) ? naSampleSpotSoftShadow(brpShadowCoords._ShadowCoord, i.positionCS, i.positionWS, fd.uv1, naOrigSpotShad) : naOrigSpotShad; } \
+                    else { float naOrigSpotShad = naMixForwardAddRealtimeAndBaked(UnitySampleShadowmap(naSpotCoord), i.positionWS, fd.uv1); naAddShadowAtten = (_NaSoftShadowMode > 0.5) ? naSampleSpotSoftShadow(naSpotCoord, i.positionCS, i.positionWS, fd.uv1, naOrigSpotShad) : naOrigSpotShad; } \
                     atten = naAddDistAtten * naAddShadowAtten
             #endif
         #elif defined(POINT) && defined(SHADOWS_CUBE)
@@ -155,19 +168,19 @@
                     BRPShadowCoords brpShadowCoords; \
                     brpShadowCoords.pos = i.positionCS; \
                     LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                    brpShadowCoords._ShadowCoord.xyz = i.positionWS.xyz - _LightPositionRange.xyz; \
+                    float3 naPtVec = i.positionWS.xyz - _LightPositionRange.xyz; \
                     naAddDistAtten = tex2D(_LightTexture0, dot(brpShadowCoords._LightCoord, brpShadowCoords._LightCoord).rr).r; \
-                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : UNITY_SHADOW_ATTENUATION(brpShadowCoords, i.positionWS); \
+                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naMixForwardAddRealtimeAndBaked(UnitySampleShadowmap(naPtVec), i.positionWS, fd.uv1); \
                     atten = naAddDistAtten * naAddShadowAtten
             #else
                 #define LIL_LIGHT_ATTENUATION(atten,i) \
                     BRPShadowCoords brpShadowCoords; \
                     brpShadowCoords.pos = i.positionCS; \
                     LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                    brpShadowCoords._ShadowCoord.xyz = i.positionWS.xyz - _LightPositionRange.xyz; \
+                    float3 naPtVec = i.positionWS.xyz - _LightPositionRange.xyz; \
                     naAddDistAtten = tex2D(_LightTexture0, dot(brpShadowCoords._LightCoord, brpShadowCoords._LightCoord).rr).r; \
                     if (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) { naAddShadowAtten = 1.0; } \
-                    else { float naOrigPtShad = UNITY_SHADOW_ATTENUATION(brpShadowCoords, i.positionWS); naAddShadowAtten = (_NaSoftShadowMode > 0.5) ? naSamplePointSoftShadow(brpShadowCoords._ShadowCoord.xyz, i.positionCS, i.positionWS, fd.uv1, naOrigPtShad) : naOrigPtShad; } \
+                    else { float naOrigPtShad = naMixForwardAddRealtimeAndBaked(UnitySampleShadowmap(naPtVec), i.positionWS, fd.uv1); naAddShadowAtten = (_NaSoftShadowMode > 0.5) ? naSamplePointSoftShadow(naPtVec, i.positionCS, i.positionWS, fd.uv1, naOrigPtShad) : naOrigPtShad; } \
                     atten = naAddDistAtten * naAddShadowAtten
             #endif
         #elif defined(POINT_COOKIE) && defined(SHADOWS_CUBE)
@@ -176,41 +189,65 @@
                     BRPShadowCoords brpShadowCoords; \
                     brpShadowCoords.pos = i.positionCS; \
                     LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                    brpShadowCoords._ShadowCoord.xyz = i.positionWS.xyz - _LightPositionRange.xyz; \
+                    float3 naPtCVec = i.positionWS.xyz - _LightPositionRange.xyz; \
                     naAddDistAtten = tex2D(_LightTextureB0, dot(brpShadowCoords._LightCoord, brpShadowCoords._LightCoord).rr).r * texCUBE(_LightTexture0, brpShadowCoords._LightCoord).w; \
-                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : UNITY_SHADOW_ATTENUATION(brpShadowCoords, i.positionWS); \
+                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naMixForwardAddRealtimeAndBaked(UnitySampleShadowmap(naPtCVec), i.positionWS, fd.uv1); \
                     atten = naAddDistAtten * naAddShadowAtten
             #else
                 #define LIL_LIGHT_ATTENUATION(atten,i) \
                     BRPShadowCoords brpShadowCoords; \
                     brpShadowCoords.pos = i.positionCS; \
                     LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                    brpShadowCoords._ShadowCoord.xyz = i.positionWS.xyz - _LightPositionRange.xyz; \
+                    float3 naPtCVec = i.positionWS.xyz - _LightPositionRange.xyz; \
                     naAddDistAtten = tex2D(_LightTextureB0, dot(brpShadowCoords._LightCoord, brpShadowCoords._LightCoord).rr).r * texCUBE(_LightTexture0, brpShadowCoords._LightCoord).w; \
                     if (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) { naAddShadowAtten = 1.0; } \
-                    else { float naOrigPtCShad = UNITY_SHADOW_ATTENUATION(brpShadowCoords, i.positionWS); naAddShadowAtten = (_NaSoftShadowMode > 0.5) ? naSamplePointSoftShadow(brpShadowCoords._ShadowCoord.xyz, i.positionCS, i.positionWS, fd.uv1, naOrigPtCShad) : naOrigPtCShad; } \
+                    else { float naOrigPtCShad = naMixForwardAddRealtimeAndBaked(UnitySampleShadowmap(naPtCVec), i.positionWS, fd.uv1); naAddShadowAtten = (_NaSoftShadowMode > 0.5) ? naSamplePointSoftShadow(naPtCVec, i.positionCS, i.positionWS, fd.uv1, naOrigPtCShad) : naOrigPtCShad; } \
                     atten = naAddDistAtten * naAddShadowAtten
             #endif
-        #elif defined(DIRECTIONAL)
-            #define LIL_LIGHT_ATTENUATION(atten,i) \
-                BRPShadowCoords brpShadowCoords; \
-                brpShadowCoords.pos = i.positionCS; \
-                LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                LIL_TRANSFER_SHADOW(fd,fd.uv1,brpShadowCoords) \
-                UNITY_LIGHT_ATTENUATION(attenuationOrig, brpShadowCoords, i.positionWS); \
-                naAddDistAtten = 1.0; \
-                naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : attenuationOrig; \
-                atten = naAddShadowAtten
+        #elif defined(DIRECTIONAL) || defined(DIRECTIONAL_COOKIE)
+            #if defined(DIRECTIONAL_COOKIE)
+                #define NA_FA_DIR_COOKIE(i) \
+                    BRPShadowCoords brpShadowCoords; \
+                    brpShadowCoords.pos = i.positionCS; \
+                    LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
+                    naAddDistAtten = tex2D(_LightTexture0, brpShadowCoords._LightCoord).w;
+            #else
+                #define NA_FA_DIR_COOKIE(i) \
+                    naAddDistAtten = 1.0;
+            #endif
+            #if defined(SHADOWS_SCREEN) && !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+                #define LIL_LIGHT_ATTENUATION(atten,i) \
+                    NA_FA_DIR_COOKIE(i) \
+                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naMixForwardAddRealtimeAndBaked(UNITY_SAMPLE_SCREEN_SHADOW(_ShadowMapTexture, float4(naClampStereoUV(naWorldToScreenUV(i.positionWS)), 0.0, 1.0)), i.positionWS, fd.uv1); \
+                    atten = naAddDistAtten * naAddShadowAtten
+            #elif defined(SHADOWS_SCREEN)
+                #define LIL_LIGHT_ATTENUATION(atten,i) \
+                    NA_FA_DIR_COOKIE(i) \
+                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naMixForwardAddRealtimeAndBaked(unitySampleShadow(mul(unity_WorldToShadow[0], unityShadowCoord4(i.positionWS, 1.0))), i.positionWS, fd.uv1); \
+                    atten = naAddDistAtten * naAddShadowAtten
+            #else
+                #define LIL_LIGHT_ATTENUATION(atten,i) \
+                    NA_FA_DIR_COOKIE(i) \
+                    naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naSampleForwardAddBakedOcclusion(fd.uv1, i.positionWS); \
+                    atten = naAddDistAtten * naAddShadowAtten
+            #endif
         #else
+            #if defined(POINT)
+                #define NA_FA_DIST_ATTEN(coords) tex2D(_LightTexture0, dot(coords._LightCoord, coords._LightCoord).rr).r
+            #elif defined(SPOT)
+                #define NA_FA_DIST_ATTEN(coords) ((coords._LightCoord.z > 0) * UnitySpotCookie(coords._LightCoord) * UnitySpotAttenuate(coords._LightCoord.xyz))
+            #elif defined(POINT_COOKIE)
+                #define NA_FA_DIST_ATTEN(coords) (tex2D(_LightTextureB0, dot(coords._LightCoord, coords._LightCoord).rr).r * texCUBE(_LightTexture0, coords._LightCoord).w)
+            #else
+                #define NA_FA_DIST_ATTEN(coords) 1.0
+            #endif
             #define LIL_LIGHT_ATTENUATION(atten,i) \
                 BRPShadowCoords brpShadowCoords; \
                 brpShadowCoords.pos = i.positionCS; \
                 LIL_CALC_LIGHT_COORDS(brpShadowCoords,i) \
-                LIL_TRANSFER_SHADOW(fd,fd.uv1,brpShadowCoords) \
-                UNITY_LIGHT_ATTENUATION(attenuationOrig, brpShadowCoords, i.positionWS); \
-                naAddDistAtten = attenuationOrig; \
-                naAddShadowAtten = 1.0; \
-                atten = attenuationOrig
+                naAddDistAtten = NA_FA_DIST_ATTEN(brpShadowCoords); \
+                naAddShadowAtten = (_NaUseMultiLight > 0.5 && _NaAddLightMode > 0.5) ? 1.0 : naSampleForwardAddBakedOcclusion(fd.uv1, i.positionWS); \
+                atten = naAddDistAtten * naAddShadowAtten
         #endif
     #endif
 #endif
@@ -234,11 +271,48 @@
         #define LIL_ADDITIONAL_LIGHT_STRENGTH ((_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && _NaUseColoredOutline > 0.5) ? 0.0 : _VertexLightStrength)
     #endif
     #if !defined(LIL_PASS_FORWARDADD)
+        #if defined(LIL_BRP) && defined(LIL_USE_SHADOW) && defined(SHADOWS_SCREEN)
+            #undef LIL_LIGHT_ATTENUATION
+            #if defined(LIGHTMAP_ON)
+                // Static lightmapped outlines resolve Shadowmask/Subtractive once inside NA_RESOLVE_OUTLINE_WORLD_SHADOW (no duplicate shadow fetches!)
+                #define LIL_LIGHT_ATTENUATION(atten,i) atten = 1.0
+            #else
+                // Dynamic outlines sample screen-space OR mobile native-depth directly from worldPos (0 unused unity_ShadowMask slots, immune to half-precision _ShadowCoord!)
+                #define LIL_LIGHT_ATTENUATION(atten,i) \
+                    atten = naSampleOutlineDirectionalShadow(i.positionWS)
+            #endif
+        #endif
+        #if defined(LIL_BRP) && defined(LIGHTMAP_ON) && defined(LIGHTMAP_SHADOW_MIXING) && !defined(SHADOWS_SHADOWMASK)
+            #define NA_RESOLVE_OUTLINE_WORLD_SHADOW \
+                { float naOlSubRt = 1.0; naResolveStaticSubtractiveLighting(fd, naGetLiveVolumeDiffuseColor(naOlLvCache, fd.N), naOlSubRt); fd.attenuation = 1.0; }
+            #define NA_APPLY_OUTLINE_COLOR_SHADOW LIL_APPLY_OUTLINE_COLOR
+        #elif defined(LIL_USE_SHADOW) || defined(LIL_LIGHTMODE_SHADOWMASK) || (defined(LIL_LIGHTMODE_SUBTRACTIVE) && !defined(LIGHTMAP_ON)) || defined(NA_HAS_DYN_BAKED_OCC)
+            #define NA_RESOLVE_OUTLINE_WORLD_SHADOW fd.attenuation = naResolveForwardBaseWorldShadow(fd.uv1, fd.positionWS, fd.attenuation);
+            #if defined(LIL_FEATURE_SHADOW) && defined(LIL_FEATURE_RECEIVE_SHADOW)
+                #define NA_OL_CUSTOM_OWNS ((_NaUseColoredOutline > 0.5) && _UseShadow && (_NaCastShadowRecv > 0.001) && (_NaOutlineLightResponse > 0.001))
+            #else
+                #define NA_OL_CUSTOM_OWNS false
+            #endif
+            #define NA_APPLY_OUTLINE_COLOR_SHADOW \
+                { \
+                    float naOlNdotL = dot(normalize(lilTransformDirWStoVSCenter(fd.N).xy), normalize(lilTransformDirWStoVSCenter(fd.L).xy)) * 0.5 + 0.5; \
+                    float3 naOlLitColor = _OutlineLitApplyTex ? fd.col.rgb * _OutlineLitColor.rgb : _OutlineLitColor.rgb; \
+                    float naOlLitFactor = saturate(naOlNdotL * _OutlineLitScale + _OutlineLitOffset) * _OutlineLitColor.a; \
+                    if (_OutlineLitShadowReceive && _OutlineEnableLighting > 0.001 && !NA_OL_CUSTOM_OWNS) naOlLitFactor *= lerp(1.0, fd.attenuation, saturate(_OutlineEnableLighting)); \
+                    fd.col.rgb = lerp(fd.col.rgb * _OutlineColor.rgb, naOlLitColor, naOlLitFactor); \
+                    fd.col.a *= _OutlineColor.a; \
+                }
+        #else
+            #define NA_RESOLVE_OUTLINE_WORLD_SHADOW
+            #define NA_APPLY_OUTLINE_COLOR_SHADOW LIL_APPLY_OUTLINE_COLOR
+        #endif
         #define OVERRIDE_OUTLINE_COLOR \
-            naInjectVRCLVBaseLighting(fd); \
+            NaVRCLVCache naOlLvCache; \
+            naInjectVRCLVBaseLightingCached(fd, naOlLvCache); \
+            NA_RESOLVE_OUTLINE_WORLD_SHADOW \
             LIL_GET_OUTLINE_TEX \
             LIL_APPLY_OUTLINE_TONECORRECTION \
-            LIL_APPLY_OUTLINE_COLOR \
+            NA_APPLY_OUTLINE_COLOR_SHADOW \
             naApplyColoredOutline(fd); \
             if (_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && _NaUseColoredOutline > 0.5) { fd.addLightColor = float3(0.0, 0.0, 0.0); }
         #define BEFORE_FOG \
@@ -292,18 +366,30 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
     LIL_V2F_OUT_BASE.naHasVertexLights = NA_VERT_HAS_VLIGHTS;
 
 //------------------------------------------------------------------------------------------------------------------------------
-// Hook 1: ForwardBase Directional Soft Shadow (16-tap Bilateral Vogel)
+// Hook 1: ForwardBase Directional Soft Shadow (16-tap Bilateral Vogel + Mobile Native-Depth + Unmixed Edge State)
 // Note: ForwardAdd decoupled distance/shadow attenuation is defined above for BOTH Body and Outline passes.
 //------------------------------------------------------------------------------------------------------------------------------
+#if !defined(LIL_PASS_FORWARDADD)
+    #define BEFORE_UNPACK_V2F \
+        float naDirRtAtten = 1.0; \
+        float naDirBakedOcc = 1.0; \
+        float naDirRtFade = 0.0; \
+        float naSubRtAtten = 1.0;
+#endif
+
 #if defined(LIL_BRP)
-    #if defined(LIL_USE_SHADOW) && !defined(LIL_PASS_FORWARDADD) && defined(SHADOWS_SCREEN) && !defined(UNITY_NO_SCREENSPACE_SHADOWS)
+    #if defined(LIL_USE_SHADOW) && !defined(LIL_PASS_FORWARDADD) && defined(SHADOWS_SCREEN)
         #undef LIL_LIGHT_ATTENUATION
-        #define LIL_LIGHT_ATTENUATION(atten,i) \
-            BRPShadowCoords brpShadowCoords; \
-            brpShadowCoords.pos = i.positionCS; \
-            brpShadowCoords._ShadowCoord = i._ShadowCoord; \
-            UNITY_LIGHT_ATTENUATION(attenuationOrig, brpShadowCoords, i.positionWS); \
-            atten = naSampleDirectionalSoftShadow(i._ShadowCoord, i.positionCS, i.positionWS, attenuationOrig)
+        #if defined(LIGHTMAP_ON)
+            // Static lightmapped receivers resolve Shadowmask/Subtractive once inside BEFORE_SHADOW (no duplicate shadow fetches!)
+            #define LIL_LIGHT_ATTENUATION(atten,i) \
+                atten = 1.0
+        #else
+            // On !LIGHTMAP_ON dynamic avatars (both desktop screen-space AND mobile UNITY_NO_SCREENSPACE_SHADOWS):
+            // bypass UNITY_LIGHT_ATTENUATION's unused unity_ShadowMask bind (-1 slot) and capture unmixed (rt, baked, fade) cleanly!
+            #define LIL_LIGHT_ATTENUATION(atten,i) \
+                atten = naSampleDirectionalSoftShadow(i._ShadowCoord, i.positionCS, i.positionWS, naDirRtAtten, naDirBakedOcc, naDirRtFade)
+        #endif
     #endif
 #endif
 
@@ -329,11 +415,15 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
         #define LIL_ADDITIONAL_LIGHT_STRENGTH ((_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5) ? 0.0 : _VertexLightStrength)
     #endif
 
-    #if defined(LIL_USE_SHADOW)
+    #if defined(LIL_BRP) && defined(LIGHTMAP_ON) && defined(LIGHTMAP_SHADOW_MIXING) && !defined(SHADOWS_SHADOWMASK)
+        // Static Subtractive: preserve true baked lightmap baseline, keep live VRC Light Volumes WITHOUT adding baked sun back,
+        // clear naLvCache.worldMatched so post-shadow Soft-Toe GI cannot lift baked/realtime-subtracted shadows back above finalLm,
+        // and subtract ONLY realtime-occluded direct sun when SHADOWS_SCREEN is active!
         #define BEFORE_SHADOW \
             NaVRCLVCache naLvCache; \
             naInjectVRCLVBaseLightingCached(fd, naLvCache); \
-            float naSoftCastAtten = fd.attenuation; \
+            naResolveStaticSubtractiveLighting(fd, naGetLiveVolumeDiffuseColor(naLvCache, fd.N), naSubRtAtten); \
+            naLvCache.worldMatched = 0.0; \
             fd.attenuation = 1.0; \
             naApplyStockingsAlbedo(fd); \
             if (_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5) { fd.addLightColor = float3(0.0, 0.0, 0.0); }
@@ -344,7 +434,59 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
             float naSSCSFactor = naComputeSSCS(fd, fd.origL, naGI.active, naGI.dominantDirWS, naGI.directionality, input.naHasVertexLights); \
             naApplyFusionShadowRamp(fd, naGI.active, naGI.L0, naGI.dominantColor, naGI.worldMatched * naGI.bakedOnlyRatio, NA_GET_DECAL2ND, NA_GET_DECAL3RD); \
             float3 naCleanUnlitDecalCol = fd.col.rgb; \
-            naApplySoftShadowPostShadow(fd, naSoftCastAtten, fd.origL, naUnlitKeep); \
+            fd.shadowmix = min(fd.shadowmix, naSubRtAtten); \
+            naApplySSCSPostShadow(fd, naSSCSFactor, naUnlitKeep); \
+            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep); \
+            naApplyHeightGradient(fd, naUnlitKeep); \
+            naApplyXToonBacklightAtmo(fd, naUnlitKeep); \
+            if (naUnlitDecalMask > 0.001) { fd.col.rgb = lerp(fd.col.rgb, naCleanUnlitDecalCol, naUnlitDecalMask); } \
+            naApplyVertexLightsPerPixel(fd, input.naHasVertexLights, NA_GET_DECAL2ND, NA_GET_DECAL3RD);
+        #define BEFORE_BACKLIGHT \
+            fd.attenuation = naSubRtAtten;
+    #elif defined(LIL_USE_SHADOW) || defined(LIL_LIGHTMODE_SHADOWMASK) || (defined(LIL_LIGHTMODE_SUBTRACTIVE) && !defined(LIGHTMAP_ON)) || defined(NA_HAS_DYN_BAKED_OCC)
+        #if defined(LIL_BRP) && !defined(LIGHTMAP_ON) && !defined(LIL_USE_SHADOW) && !defined(LIL_LIGHTMODE_SHADOWMASK) && (defined(LIL_LIGHTMODE_SUBTRACTIVE) || defined(NA_HAS_DYN_BAKED_OCC)) && defined(LIL_FEATURE_SHADOW) && defined(LIL_FEATURE_RECEIVE_SHADOW)
+            // Baked-only dynamic Subtractive & Distance Shadowmask LPPV/Instanced (e.g. Queue 3000 Transparent):
+            // stock lilGetShading ignores fd.attenuation when neither LIL_USE_SHADOW nor LIL_LIGHTMODE_SHADOWMASK is defined ->
+            // apply stock _ShadowReceive diffuse (honoring _ShadowColorTex too!) & fd.shadowmix cleanly ONLY when NaToon's custom cast-shadow pass is disabled!
+            #if defined(LIL_FEATURE_ShadowColorTex)
+                #define NA_STOCK_SUB_TEX(texVar) texVar = LIL_SAMPLE_2D(_ShadowColorTex, sampler_MainTex, fd.uvMain);
+            #else
+                #define NA_STOCK_SUB_TEX(texVar)
+            #endif
+            #define NA_APPLY_STOCK_DYN_BAKED_OCC \
+                if (!naCustomCastOwns && _UseShadow && naSoftCastAtten < 0.999) \
+                { \
+                    float naSubMask = naGetShadowExclusionWeight(fd.uvMain); \
+                    float naSubCalc = saturate(naSoftCastAtten + distance(fd.L, fd.origL)); \
+                    float naSubGate = lerp(1.0, naSubCalc, saturate(_ShadowReceive)); \
+                    float naSubMix = saturate((1.0 - naSubGate) * saturate(_ShadowStrength) * naSubMask * naUnlitKeep); \
+                    float4 naSubTex = float4(0.0, 0.0, 0.0, 0.0); \
+                    NA_STOCK_SUB_TEX(naSubTex) \
+                    float3 naSubAlbedo = lerp(fd.albedo, naSubTex.rgb, naSubTex.a) * _ShadowColor.rgb; \
+                    float3 naSubCol = min(naSubAlbedo * fd.lightColor, fd.col.rgb); \
+                    fd.col.rgb = lerp(fd.col.rgb, naSubCol, naSubMix); \
+                    fd.shadowmix = min(fd.shadowmix, lerp(1.0, naSubGate, naSubMask)); \
+                }
+        #else
+            #define NA_APPLY_STOCK_DYN_BAKED_OCC
+        #endif
+        #define BEFORE_SHADOW \
+            NaVRCLVCache naLvCache; \
+            naInjectVRCLVBaseLightingCached(fd, naLvCache); \
+            float naSoftCastAtten = naResolveForwardBaseWorldShadow(fd.uv1, fd.positionWS, fd.attenuation); \
+            bool naCustomCastOwns = (_NaCastShadowRecv > 0.001); \
+            fd.attenuation = naCustomCastOwns ? 1.0 : naSoftCastAtten; \
+            naApplyStockingsAlbedo(fd); \
+            if (_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5) { fd.addLightColor = float3(0.0, 0.0, 0.0); }
+        #define BEFORE_RIMSHADE \
+            float naUnlitDecalMask = naGetUnlitDecalMask(NA_GET_DECAL2ND, NA_GET_DECAL3RD); \
+            float naUnlitKeep = saturate(1.0 - naUnlitDecalMask) * (1.0 - saturate(_AsUnlit)); \
+            NA_APPLY_STOCK_DYN_BAKED_OCC \
+            NaGIData naGI = naGatherRealtimeGI(fd, naLvCache); \
+            float naSSCSFactor = naComputeSSCS(fd, fd.origL, naGI.active, naGI.dominantDirWS, naGI.directionality, input.naHasVertexLights); \
+            naApplyFusionShadowRamp(fd, naGI.active, naGI.L0, naGI.dominantColor, naGI.worldMatched * naGI.bakedOnlyRatio, NA_GET_DECAL2ND, NA_GET_DECAL3RD); \
+            float3 naCleanUnlitDecalCol = fd.col.rgb; \
+            naApplySoftShadowPostShadow(fd, naSoftCastAtten, naDirRtAtten, naDirBakedOcc, naDirRtFade, fd.origL, naUnlitKeep); \
             naApplySSCSPostShadow(fd, naSSCSFactor, naUnlitKeep); \
             naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep); \
             naApplyHeightGradient(fd, naUnlitKeep); \
@@ -372,6 +514,118 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
             naApplyXToonBacklightAtmo(fd, naUnlitKeep); \
             if (naUnlitDecalMask > 0.001) { fd.col.rgb = lerp(fd.col.rgb, naCleanUnlitDecalCol, naUnlitDecalMask); } \
             naApplyVertexLightsPerPixel(fd, input.naHasVertexLights, NA_GET_DECAL2ND, NA_GET_DECAL3RD);
+    #endif
+
+    // Baked-only dynamic Subtractive & Distance Shadowmask LPPV/Instanced: stock lilBacklight omits both -> preserve _BacklightReceiveShadow cleanly!
+    #if defined(LIL_BRP) && !defined(LIL_USE_SHADOW) && !defined(LIL_LIGHTMODE_SHADOWMASK) && !defined(LIGHTMAP_ON) && (defined(LIL_LIGHTMODE_SUBTRACTIVE) || defined(NA_HAS_DYN_BAKED_OCC)) && defined(LIL_FEATURE_BACKLIGHT) && !defined(LIL_LITE) && !defined(LIL_GEM)
+        #if defined(LIL_FEATURE_NORMAL_1ST) || defined(LIL_FEATURE_NORMAL_2ND)
+            #define NA_BL_NORMAL(nVar) nVar = lerp(fd.origN, fd.N, _BacklightNormalStrength);
+        #else
+            #define NA_BL_NORMAL(nVar)
+        #endif
+        #if defined(LIL_FEATURE_BacklightColorTex)
+            #define NA_BL_TEX(colVar) colVar *= LIL_SAMPLE_2D_ST(_BacklightColorTex, sampler_MainTex, fd.uvMain);
+        #else
+            #define NA_BL_TEX(colVar)
+        #endif
+        #define OVERRIDE_BACKLIGHT \
+            if (_UseBacklight) \
+            { \
+                float3 naBlN = fd.N; \
+                NA_BL_NORMAL(naBlN) \
+                float4 naBlCol = _BacklightColor; \
+                NA_BL_TEX(naBlCol) \
+                float naBlFac = pow(saturate(-fd.hl * 0.5 + 0.5), _BacklightDirectivity); \
+                float naBlLN = dot(normalize(-fd.headV * _BacklightViewStrength + fd.L), naBlN) * 0.5 + 0.5; \
+                if (_BacklightReceiveShadow) naBlLN *= saturate(fd.attenuation + distance(fd.L, fd.origL)); \
+                naBlLN = lilTooningScale(_AAStrength, naBlLN, _BacklightBorder, _BacklightBlur); \
+                float naBl = (fd.facing < (_BacklightBackfaceMask - 1.0)) ? 0.0 : saturate(naBlFac * naBlLN); \
+                naBlCol.rgb = lerp(naBlCol.rgb, naBlCol.rgb * fd.albedo, _BacklightMainStrength); \
+                fd.col.rgb += naBl * naBlCol.a * naBlCol.rgb * fd.lightColor; \
+            }
+    #endif
+
+    // Baked-only Shadowmask / dynamic Subtractive / Distance Shadowmask LPPV: stock lilReflection hardcodes specular attenuation=1.0 without SHADOWS_SCREEN ->
+    // honor fd.shadowmix cleanly so baked Shadowmask roofs suppress stock sun specular highlights identically to realtime shadows!
+    #if defined(LIL_BRP) && !defined(SHADOWS_SCREEN) && (defined(LIL_LIGHTMODE_SHADOWMASK) || (!defined(LIGHTMAP_ON) && (defined(LIL_LIGHTMODE_SUBTRACTIVE) || defined(NA_HAS_DYN_BAKED_OCC)))) && defined(LIL_FEATURE_REFLECTION) && !defined(LIL_LITE) && !defined(LIL_GEM)
+        #if defined(LIL_FEATURE_SmoothnessTex)
+            #define NA_REFL_SMOOTH_TEX fd.smoothness *= LIL_SAMPLE_2D_ST(_SmoothnessTex, sampler_MainTex, fd.uvMain).r;
+        #else
+            #define NA_REFL_SMOOTH_TEX
+        #endif
+        #if !defined(LIL_REFRACTION_BLUR2)
+            #define NA_REFL_CALC_ROUGH \
+                fd.smoothness = _Smoothness; \
+                NA_REFL_SMOOTH_TEX \
+                GSAAForSmoothness(fd.smoothness, fd.N, _GSAAStrength); \
+                fd.perceptualRoughness = fd.perceptualRoughness - fd.smoothness * fd.perceptualRoughness; \
+                fd.roughness = fd.perceptualRoughness * fd.perceptualRoughness;
+        #else
+            #define NA_REFL_CALC_ROUGH
+        #endif
+        #if defined(LIL_FEATURE_MetallicGlossMap)
+            #define NA_REFL_METAL_TEX(mVar) mVar *= LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r;
+        #else
+            #define NA_REFL_METAL_TEX(mVar)
+        #endif
+        #if defined(LIL_FEATURE_ReflectionColorTex)
+            #define NA_REFL_COL_TEX(cVar) cVar *= LIL_SAMPLE_2D_ST(_ReflectionColorTex, sampler_MainTex, fd.uvMain);
+        #else
+            #define NA_REFL_COL_TEX(cVar)
+        #endif
+        #if LIL_RENDER == 2 && !defined(LIL_REFRACTION)
+            #define NA_REFL_TRANS_ALPHA(cVar) if (_ReflectionApplyTransparency) cVar.a *= fd.col.a;
+        #else
+            #define NA_REFL_TRANS_ALPHA(cVar)
+        #endif
+        #if defined(LIL_FEATURE_NORMAL_1ST) || defined(LIL_FEATURE_NORMAL_2ND)
+            #define NA_REFL_ENV_NORMAL(nVar) nVar = lerp(fd.origN, fd.reflectionN, _ReflectionNormalStrength);
+        #else
+            #define NA_REFL_ENV_NORMAL(nVar)
+        #endif
+        #if defined(LIL_COLORSPACE_GAMMA)
+            #define NA_REFL_SURF_RED (1.0 - 0.28 * fd.roughness * fd.perceptualRoughness)
+        #else
+            #define NA_REFL_SURF_RED (1.0 / (fd.roughness * fd.roughness + 1.0))
+        #endif
+        #if defined(LIL_REFRACTION)
+            #define NA_REFL_ENV_APPLY(rVar, envVar, redVar, specVar, grazVar) \
+                fd.col.rgb = lerp(envVar, fd.col.rgb, fd.col.a + (1.0 - fd.col.a) * pow(fd.nvabs, abs(_RefractionStrength) * 0.5 + 0.25)); \
+                rVar = fd.col.a * redVar * envVar * lilFresnelLerp(specVar, grazVar, fd.nv); \
+                fd.col.a = 1.0;
+        #else
+            #define NA_REFL_ENV_APPLY(rVar, envVar, redVar, specVar, grazVar) \
+                rVar = redVar * envVar * lilFresnelLerp(specVar, grazVar, fd.nv);
+        #endif
+        #define OVERRIDE_REFLECTION \
+            if (_UseReflection) \
+            { \
+                float3 naReflCol = 0; \
+                NA_REFL_CALC_ROUGH \
+                float naMetallic = _Metallic; \
+                NA_REFL_METAL_TEX(naMetallic) \
+                fd.col.rgb = fd.col.rgb - naMetallic * fd.col.rgb; \
+                float3 naSpec = lerp(_Reflectance, fd.albedo, naMetallic); \
+                float4 naReflColor = _ReflectionColor; \
+                NA_REFL_COL_TEX(naReflColor) \
+                NA_REFL_TRANS_ALPHA(naReflColor) \
+                if (_ApplySpecular) \
+                { \
+                    naReflCol = lilCalcSpecular(fd, fd.L, naSpec, fd.shadowmix LIL_SAMP_IN(sampler_MainTex)); \
+                    fd.col.rgb = lilBlendColor(fd.col.rgb, naReflColor.rgb * fd.lightColor, naReflCol * naReflColor.a, _ReflectionBlendMode); \
+                } \
+                if (_ApplyReflection) \
+                { \
+                    float3 naEnvN = fd.reflectionN; \
+                    NA_REFL_ENV_NORMAL(naEnvN) \
+                    float3 naEnvCol = LIL_GET_ENVIRONMENT_REFLECTION(fd.V, naEnvN, fd.perceptualRoughness, fd.positionWS); \
+                    float naOneMinusRefl = LIL_DIELECTRIC_SPECULAR.a - naMetallic * LIL_DIELECTRIC_SPECULAR.a; \
+                    float naGrazing = saturate(fd.smoothness + (1.0 - naOneMinusRefl)); \
+                    float naSurfRed = NA_REFL_SURF_RED; \
+                    NA_REFL_ENV_APPLY(naReflCol, naEnvCol, naSurfRed, naSpec, naGrazing) \
+                    fd.col.rgb = lilBlendColor(fd.col.rgb, naReflColor.rgb, naReflCol * naReflColor.a, _ReflectionBlendMode); \
+                } \
+            }
     #endif
 #else
     #define BEFORE_SHADOW \
