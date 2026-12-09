@@ -686,6 +686,7 @@ namespace lilToon
             if (m == null) return;
             if (recordUndo) Undo.RecordObject(m, "Disable All NaToon Features");
             SetF(m, "_NaSoftShadowMode", 0f);
+            SetF(m, "_NaCastShadowRecv", 0f);
             SetF(m, "_NaUseSSCS", 0f);
             SetF(m, "_NaUseSSRim", 0f);
             SetF(m, "_NaUseHairShadow", 0f);

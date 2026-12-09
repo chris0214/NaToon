@@ -29,16 +29,11 @@ void naApplyMetalMatCap(inout lilFragData fd, float giActive, float3 giDomColor,
     if (alphaMask <= 1e-4) return;
 
     float metalMask = saturate(_NaMetalStrength) * unlitKeep;
-    #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_MetallicGlossMap)
-        if (_NaMetalUseMask > 0.001)
-        {
-            // When user leaves stock lilToon Reflection OFF (_Metallic == 0), still read _MetallicGlossMap.r directly
-            // since _NaMetalUseMask is an explicit opt-in mask for shared cloth+buckle materials.
-            float metalScale = (_Metallic > 0.001) ? saturate(_Metallic) : 1.0;
-            float mapM = LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r * metalScale;
-            metalMask *= lerp(1.0, saturate(mapM), saturate(_NaMetalUseMask));
-        }
-    #endif
+    if (_NaMetalUseMask > 0.001)
+    {
+        float mapM = naSampleLilMetallic(fd.uvMain, 1.0);
+        metalMask *= lerp(1.0, mapM, saturate(_NaMetalUseMask));
+    }
     if (metalMask <= 0.001) return;
 
     float mono = saturate(_MonochromeLighting);

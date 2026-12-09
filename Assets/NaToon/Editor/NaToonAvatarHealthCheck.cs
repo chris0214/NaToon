@@ -17,21 +17,27 @@ namespace lilToon
         public readonly List<Material> OutlineMismatchMats = new List<Material>();
         public readonly List<Material> BadFaceStencilMats = new List<Material>();
         public readonly List<Material> BadHairStencilMats = new List<Material>();
+        public readonly List<Material> BadHairShadowQueueMats = new List<Material>();
+        public readonly List<Material> HairShadowDepthQueueConflictMats = new List<Material>();
         public readonly List<Material> ActiveFakeShadows = new List<Material>();
         public readonly List<Renderer> UnbakedHairRenderers = new List<Renderer>();
         public readonly List<TextureImporter> SrgbShiftImporters = new List<TextureImporter>();
         public readonly List<string> SrgbShiftTexNames = new List<string>();
         public readonly List<AnimationClip> RevertingSwapClips = new List<AnimationClip>();
         public int ExpectedHairStencilRef = 86;
+        public int MaxFaceStencilQueue = -1;
 
         public int FixableIssueCategoryCount =>
             (MultiLightDesyncMats.Count > 0 ? 1 : 0) +
             (OutlineMismatchMats.Count > 0 ? 1 : 0) +
-            ((BadFaceStencilMats.Count > 0 || BadHairStencilMats.Count > 0) ? 1 : 0) +
+            ((BadFaceStencilMats.Count > 0 || BadHairStencilMats.Count > 0 || BadHairShadowQueueMats.Count > 0) ? 1 : 0) +
             (ActiveFakeShadows.Count > 0 ? 1 : 0) +
             (UnbakedHairRenderers.Count > 0 ? 1 : 0) +
             (SrgbShiftImporters.Count > 0 ? 1 : 0) +
             (RevertingSwapClips.Count > 0 ? 1 : 0);
+
+        public int ManualWarningCategoryCount =>
+            HairShadowDepthQueueConflictMats.Count > 0 ? 1 : 0;
     }
 
     /// <summary>
@@ -39,6 +45,7 @@ namespace lilToon
     /// </summary>
     public static class NaToonAvatarHealthCheck
     {
+        public const int CameraDepthTextureMaxQueue = 2500;
         public static AvatarHealthCheckReport RunAvatarHealthCheck(
             GameObject avatarRoot,
             List<Material> allMats,
@@ -90,11 +97,15 @@ namespace lilToon
                 int expectedRef = ResolveExpectedHairStencilRef(faceMats, hairMats);
                 rpt.ExpectedHairStencilRef = expectedRef;
 
+                int maxFaceQueue = -1;
                 if (faceMats != null)
                 {
                     foreach (var fm in faceMats)
                     {
                         if (!IsStencilHairShadowFaceCandidate(fm, expectedRef)) continue;
+                        // Use Unity's effective Material.renderQueue (NOT serialized m_CustomRenderQueue which is -1 for "From Shader"!)
+                        int fmQueue = fm.renderQueue;
+                        if (fmQueue > maxFaceQueue) maxFaceQueue = fmQueue;
                         if (Mathf.RoundToInt(GetF(fm, "_StencilRef", 0f)) != expectedRef ||
                             Mathf.RoundToInt(GetF(fm, "_StencilComp", 8f)) != (int)CompareFunction.Always ||
                             Mathf.RoundToInt(GetF(fm, "_StencilPass", 0f)) != (int)StencilOp.Replace)
@@ -103,12 +114,31 @@ namespace lilToon
                         }
                     }
                 }
+                rpt.MaxFaceStencilQueue = maxFaceQueue;
                 foreach (var hm in hairMats)
                 {
-                    if (GetF(hm, "_NaUseHairShadow", 0f) > 0.5f &&
-                        Mathf.RoundToInt(GetF(hm, "_NaHairShadowStencilRef", 0f)) != expectedRef)
+                    if (GetF(hm, "_NaUseHairShadow", 0f) > 0.5f)
                     {
-                        rpt.BadHairStencilMats.Add(hm);
+                        if (Mathf.RoundToInt(GetF(hm, "_NaHairShadowStencilRef", 0f)) != expectedRef)
+                        {
+                            rpt.BadHairStencilMats.Add(hm);
+                        }
+                        // Same-queue Face & Hair (hm.renderQueue == maxFaceQueue) is NOT guaranteed to draw Face before bangs!
+                        if (maxFaceQueue >= 0 && hm.renderQueue <= maxFaceQueue)
+                        {
+                            // Unity Built-in _CameraDepthTexture only includes queues <= 2500. Never silently push a <=2500
+                            // Opaque/Cutout hair material above 2500; surface it as an explicit manual depth/queue conflict!
+                            bool crossesDepthBoundary = hm.renderQueue <= CameraDepthTextureMaxQueue
+                                                     && (maxFaceQueue + 1) > CameraDepthTextureMaxQueue;
+                            if (crossesDepthBoundary)
+                            {
+                                rpt.HairShadowDepthQueueConflictMats.Add(hm);
+                            }
+                            else
+                            {
+                                rpt.BadHairShadowQueueMats.Add(hm);
+                            }
+                        }
                     }
                 }
             }
@@ -129,16 +159,18 @@ namespace lilToon
                             .Distinct());
                 }
 
-                bool anyHairUV7Wanted = hairMats != null && hairMats.Any(m => GetF(m, "_NaUseHairSpec", 0f) > 0.5f && GetF(m, "_NaHairNormalSource", 0f) < 1.5f);
-                if (anyHairUV7Wanted)
+                foreach (var r in avatarRoot.GetComponentsInChildren<Renderer>(true))
                 {
-                    foreach (var r in avatarRoot.GetComponentsInChildren<Renderer>(true))
-                    {
-                        if (!NaToonStylePresets.IsHairRenderer(r)) continue;
-                        Mesh mesh = NaToonHairNormalBaker.GetSharedMesh(r);
-                        if (mesh != null && !NaToonHairNormalBaker.HasBakedUV7SphericalNormals(mesh))
-                            rpt.UnbakedHairRenderers.Add(r);
-                    }
+                    if (!NaToonStylePresets.IsHairRenderer(r)) continue;
+                    // Only require UV7 on renderers whose own hair materials actually use UV7 hair specular!
+                    bool rendererWantsUV7 = r.sharedMaterials != null && r.sharedMaterials.Any(m =>
+                        m != null && m.shader != null && m.shader.name.Contains("NaToon") &&
+                        GetF(m, "_NaUseHairSpec", 0f) > 0.5f && GetF(m, "_NaHairNormalSource", 0f) < 1.5f);
+                    if (!rendererWantsUV7) continue;
+
+                    Mesh mesh = NaToonHairNormalBaker.GetSharedMesh(r);
+                    if (mesh != null && !NaToonHairNormalBaker.HasBakedUV7SphericalNormals(mesh))
+                        rpt.UnbakedHairRenderers.Add(r);
                 }
 
                 rpt.RevertingSwapClips.AddRange(NaToonAnimationRemapper.FindMaterialSwapClipsRevertingToStock(avatarRoot));
@@ -182,14 +214,28 @@ namespace lilToon
                     EditorUtility.SetDirty(hm);
                 }
             }
+            if (rpt.BadHairShadowQueueMats.Count > 0 && rpt.MaxFaceStencilQueue >= 0)
+            {
+                int targetHairQueue = rpt.MaxFaceStencilQueue + 1;
+                foreach (var hm in rpt.BadHairShadowQueueMats)
+                {
+                    if (hm == null) continue;
+                    // Defensive guard: never silently cross Unity Built-in _CameraDepthTexture's 2500 threshold!
+                    if (hm.renderQueue <= CameraDepthTextureMaxQueue && targetHairQueue > CameraDepthTextureMaxQueue) continue;
+                    Undo.RecordObject(hm, "Fix Hair Shadow RenderQueue Order");
+                    hm.renderQueue = targetHairQueue;
+                    EditorUtility.SetDirty(hm);
+                }
+            }
             if (rpt.ActiveFakeShadows.Count > 0)
             {
                 // Non-destructive clone & renderer slot swap so shared vendor FakeShadow .mat assets are NEVER mutated in-place!
                 NaToonAvatarTool.DisableFakeShadowMaterialsNonDestructively(avatarRoot, rpt.ActiveFakeShadows);
             }
-            if (rpt.UnbakedHairRenderers.Count > 0 && avatarRoot != null)
+            if (rpt.UnbakedHairRenderers.Count > 0)
             {
-                NaToonAvatarTool.BakeHairUV7ForAvatar(avatarRoot);
+                // Only bake the specifically unbaked hair renderers so manually proxy-baked / tuned hair meshes are NEVER overwritten!
+                NaToonAvatarTool.BakeHairUV7ForRenderers(rpt.UnbakedHairRenderers, skipAlreadyBaked: true);
             }
             foreach (var imp in rpt.SrgbShiftImporters)
             {

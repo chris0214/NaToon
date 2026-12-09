@@ -14,6 +14,40 @@
 #ifndef NATOON_REALTIME_GI_INCLUDED
 #define NATOON_REALTIME_GI_INCLUDED
 
+// Shared GI data structures (single definition for both ForwardBase active path and ForwardAdd/stub path)
+struct NaVRCLVCache
+{
+    float  valid;
+    float  worldMatched;
+    float  bakedOnlyRatio;
+    float3 rescuedGeoSH;
+    float3 L0;
+    float3 L1r;
+    float3 L1g;
+    float3 L1b;
+    float3 pointSpec;
+    float3 dynamicPointSpec;
+};
+
+struct NaGIData
+{
+    float  active;            // 0..1 effective GI presence
+    float  isBakedFallback;   // 1 when driven purely by Unity Baked Light Probes / LPPV (prevents double-counting L0!)
+    float  baseInjectedMix;   // 0..1 fraction of L0 already injected into fd.lightColor by naInjectVRCLVBaseLighting
+    float  worldMatched;      // 0..1 effective World Light Match already applied in BEFORE_SHADOW
+    float  bakedOnlyRatio;    // 0..1 fraction of illumination coming from indirect/baked SH vs realtime directional sun
+    float3 rescuedGeoSH;      // Per-pixel Geomerics + Soft-Toe rescued environment irradiance
+    float3 L0;                // Combined ambient bounce RGB
+    float3 L1r;               // Combined directional Red SH
+    float3 L1g;               // Combined directional Green SH
+    float3 L1b;               // Combined directional Blue SH
+    float3 dominantDirWS;     // Normalized dominant bounce direction in World Space
+    float3 dominantColor;     // Vivid bounce color from dominant direction
+    float  directionality;    // 0..1 strength of directional bounce
+    float3 pointSpec;         // Baked volume specular (obeys Pitch-Dark crushKeep)
+    float3 dynamicPointSpec;  // Dynamic VRCLV point-light specular (preserved in Pitch-Dark mode!)
+};
+
 #if defined(LIL_BRP) && defined(UNITY_PASS_FORWARDBASE)
 
 #ifndef VRC_LIGHT_VOLUMES_INCLUDED
@@ -37,19 +71,6 @@ uniform float4 _UdonNaGI_SHAr;        // xyz = L1r, w = L0.r
 uniform float4 _UdonNaGI_SHAg;        // xyz = L1g, w = L0.g
 uniform float4 _UdonNaGI_SHAb;        // xyz = L1b, w = L0.b
 Texture2D<float4> _UdonNaGI_SH_Tex;
-
-struct NaVRCLVCache
-{
-    float  valid;
-    float  worldMatched;
-    float  bakedOnlyRatio;
-    float3 rescuedGeoSH;
-    float3 L0;
-    float3 L1r;
-    float3 L1g;
-    float3 L1b;
-    float3 pointSpec;
-};
 
 // Exact Graham Hazel / Geomerics non-linear L1 SH diffuse reconstruction (CEDEC 2015).
 // In Unity SH convention, delta-light linear magnitude |L1| = 2 * L0, so R1 = 0.5 * L1 satisfies |R1| <= L0.
@@ -170,17 +191,17 @@ void naSampleUnityBakedProbeSH(float3 positionWS, out float valid, out float3 L0
     float4 shAg = unity_SHAg;
     float4 shAb = unity_SHAb;
     bool usedLPPV = false;
-    #if UNITY_LIGHT_PROBE_PROXY_VOLUME && !defined(LIL_OUTLINE)
+    #if UNITY_LIGHT_PROBE_PROXY_VOLUME
         if (unity_ProbeVolumeParams.x == 1.0)
         {
             float3 lpPos = (unity_ProbeVolumeParams.y == 1.0) ? lilOptMul(unity_ProbeVolumeWorldToObject, positionWS).xyz : positionWS;
             float3 lpCoord = (lpPos - unity_ProbeVolumeMin.xyz) * unity_ProbeVolumeSizeInv.xyz;
             lpCoord.x = clamp(lpCoord.x * 0.25, 0.5 * unity_ProbeVolumeParams.z, 0.25 - 0.5 * unity_ProbeVolumeParams.z);
-            shAr = LIL_SAMPLE_3D(unity_ProbeVolumeSH, samplerunity_ProbeVolumeSH, lpCoord);
+            shAr = UNITY_SAMPLE_TEX3D_LOD(unity_ProbeVolumeSH, lpCoord, 0);
             lpCoord.x += 0.25;
-            shAg = LIL_SAMPLE_3D(unity_ProbeVolumeSH, samplerunity_ProbeVolumeSH, lpCoord);
+            shAg = UNITY_SAMPLE_TEX3D_LOD(unity_ProbeVolumeSH, lpCoord, 0);
             lpCoord.x += 0.25;
-            shAb = LIL_SAMPLE_3D(unity_ProbeVolumeSH, samplerunity_ProbeVolumeSH, lpCoord);
+            shAb = UNITY_SAMPLE_TEX3D_LOD(unity_ProbeVolumeSH, lpCoord, 0);
             usedLPPV = true;
         }
     #endif
@@ -219,39 +240,73 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
         float3 facingN = safeN;
     #endif
 
-    // 1. Optional VRC Light Volumes v3 single-pass evaluation
+    // 1. Optional VRC Light Volumes v3 single-pass evaluation (strictly gated by _NaUseRealtimeGI >= 0.5 so "Disable All" restores stock lilToon!)
+    //    Separates baked Light Volumes (Regular + Additive) from dynamic VRCLV Point Light Volumes so Pitch-Dark (-1.0)
+    //    crushes baked room ambient cleanly while keeping dynamic VRCLV point lights alive like realtime Unity point lights!
     bool hasVRCLV = false;
-    float3 lvL0 = 0.0, lvL1r = 0.0, lvL1g = 0.0, lvL1b = 0.0;
-    float3 lvSpec = 0.0;
-    if (LightVolumesEnabled() > 0.5)
+    bool hasVRCLVPoints = false;
+    float3 volL0 = 0.0, volL1r = 0.0, volL1g = 0.0, volL1b = 0.0;
+    float3 ptL0  = 0.0, ptL1r  = 0.0, ptL1g  = 0.0, ptL1b  = 0.0;
+    float3 lvL0  = 0.0, lvL1r  = 0.0, lvL1g  = 0.0, lvL1b  = 0.0;
+    float3 volSpec = 0.0;
+    float3 dynPtSpec = 0.0;
+    if (_NaUseRealtimeGI >= 0.5 && LightVolumesEnabled() > 0.5)
     {
+        LV_LightVolumeRegularSH(fd.positionWS, volL0, volL1r, volL1g, volL1b);
+        LV_LightVolumeAdditiveSH(fd.positionWS, volL0, volL1r, volL1g, volL1b);
+
         #if !defined(LIL_OUTLINE)
-            if (_NaUseRealtimeGI >= 0.5 && _NaUseGGXSpec > 0.5 && _NaGGXStrength > 0.001)
+            if (_NaUseGGXSpec > 0.5 && _NaGGXStrength > 0.001)
             {
                 float3 safeV = naSafeNormalize(fd.V, float3(0.0, 0.0, 1.0));
                 float lvSmooth = clamp(1.0 - _NaGGXRoughness, 0.05, 0.94);
                 float3 lvF0 = lerp(float3(0.04, 0.04, 0.04), max(fd.albedo, 0.04), saturate(_NaGGXAlbedoTint));
-                LightVolumeSHSpecular(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, lvSpec, lvF0, lvSmooth, facingN, safeV, float3(0.0, 0.0, 0.0), 3.0);
+                #if defined(LV_CUSTOM_SH_SPECULAR_BRDF)
+                    volSpec = LV_SpecularBRDFSH_Custom(lvF0, lvSmooth, facingN, safeV, volL0, volL1r, volL1g, volL1b);
+                #else
+                    volSpec = LV_Specular(lvF0, lvSmooth, facingN, safeV, volL0, volL1r + volL1g + volL1b);
+                #endif
+                LV_PointLightVolumeSHSpecular(fd.positionWS, facingN, safeV, lvSmooth, lvF0, 3.0, ptL0, ptL1r, ptL1g, ptL1b, dynPtSpec);
             }
             else
             {
-                LightVolumeSH(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, float3(0.0, 0.0, 0.0), facingN, 3.0);
+                LV_PointLightVolumeSH(fd.positionWS, facingN, 3.0, ptL0, ptL1r, ptL1g, ptL1b);
             }
         #else
-            LightVolumeSH(fd.positionWS, lvL0, lvL1r, lvL1g, lvL1b, float3(0.0, 0.0, 0.0), safeN, 3.0);
+            LV_PointLightVolumeSH(fd.positionWS, safeN, 3.0, ptL0, ptL1r, ptL1g, ptL1b);
         #endif
 
-        if (naIsFinite3(lvL0) && naIsFinite3(lvL1r) && naIsFinite3(lvL1g) && naIsFinite3(lvL1b))
+        if (!naIsFinite3(volL0) || !naIsFinite3(volL1r) || !naIsFinite3(volL1g) || !naIsFinite3(volL1b))
         {
-            lvL0 = max(lvL0, 0.0);
-            hasVRCLV = true;
-            lvCache.valid = 1.0;
-            lvCache.L0 = lvL0;
-            lvCache.L1r = lvL1r;
-            lvCache.L1g = lvL1g;
-            lvCache.L1b = lvL1b;
-            lvCache.pointSpec = naIsFinite3(lvSpec) ? max(lvSpec, 0.0) : 0.0;
+            volL0 = 0.0; volL1r = 0.0; volL1g = 0.0; volL1b = 0.0;
         }
+        else
+        {
+            volL0 = max(volL0, 0.0);
+        }
+
+        if (!naIsFinite3(ptL0) || !naIsFinite3(ptL1r) || !naIsFinite3(ptL1g) || !naIsFinite3(ptL1b))
+        {
+            ptL0 = 0.0; ptL1r = 0.0; ptL1g = 0.0; ptL1b = 0.0;
+        }
+        else
+        {
+            ptL0 = max(ptL0, 0.0);
+            hasVRCLVPoints = (dot(ptL0, float3(1.0, 1.0, 1.0)) > 1e-5);
+        }
+
+        lvL0  = volL0  + ptL0;
+        lvL1r = volL1r + ptL1r;
+        lvL1g = volL1g + ptL1g;
+        lvL1b = volL1b + ptL1b;
+        hasVRCLV = true;
+        lvCache.valid = 1.0;
+        lvCache.L0 = lvL0;
+        lvCache.L1r = lvL1r;
+        lvCache.L1g = lvL1g;
+        lvCache.L1b = lvL1b;
+        lvCache.pointSpec = naIsFinite3(volSpec) ? max(volSpec, 0.0) : 0.0;
+        lvCache.dynamicPointSpec = naIsFinite3(dynPtSpec) ? max(dynPtSpec, 0.0) : 0.0;
     }
 
     float mono = saturate(_MonochromeLighting);
@@ -299,9 +354,14 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
     else
     {
         // LIL_OUTLINE omits LIL_V2F_LIGHTDIRECTION (leaving fd.L at lilInitFragData's dummy (0,1,0)):
-        // reconstruct true ForwardBase dominant light direction (Directional Sun + Baked SH9 + Custom Override)!
+        // reconstruct true ForwardBase dominant light direction (Directional Sun + Baked SH9/LPPV + Custom Override)!
         float3 olMainDir = _WorldSpaceLightPos0.xyz * OpenLitLuminance(dirSunRaw);
-        float3 olShDir = (unity_SHAr.xyz + unity_SHAg.xyz + unity_SHAb.xyz) * 0.3333333;
+        float olBkValid = 0.0;
+        float3 olBkL0, olBkL1r, olBkL1g, olBkL1b;
+        naSampleUnityBakedProbeSH(fd.positionWS, olBkValid, olBkL0, olBkL1r, olBkL1g, olBkL1b);
+        float3 olShDir = (olBkValid > 0.5)
+            ? ((olBkL1r + olBkL1g + olBkL1b) * 0.3333333)
+            : ((unity_SHAr.xyz + unity_SHAg.xyz + unity_SHAb.xyz) * 0.3333333);
         float3 olShDirAbs = float3(olShDir.x, abs(olShDir.y), olShDir.z);
         float3 olCustomDir = ComputeCustomLightDirection(_LightDirectionOverride);
         float3 olFallbackDir = float3(0.001, 0.002, 0.001);
@@ -338,6 +398,7 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
     naSampleLiveProbeSH(fd.positionWS, probeW, prL0, prL1r, prL1g, prL1b);
 
     float3 srcL0 = 0.0, srcL1r = 0.0, srcL1g = 0.0, srcL1b = 0.0;
+    float3 bakedAmbientL0 = 0.0, bakedAmbientL1r = 0.0, bakedAmbientL1g = 0.0, bakedAmbientL1b = 0.0;
     bool hasSource = false;
     if (hasVRCLV && probeW > 0.001)
     {
@@ -346,11 +407,16 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
         srcL1r = lerp(lvL1r, lvL1r * 0.55 + prL1r * 0.85, mixLive);
         srcL1g = lerp(lvL1g, lvL1g * 0.55 + prL1g * 0.85, mixLive);
         srcL1b = lerp(lvL1b, lvL1b * 0.55 + prL1b * 0.85, mixLive);
+        bakedAmbientL0  = lerp(volL0,  max(volL0 * 0.55 + prL0 * 0.75, prL0), mixLive);
+        bakedAmbientL1r = lerp(volL1r, volL1r * 0.55 + prL1r * 0.85, mixLive);
+        bakedAmbientL1g = lerp(volL1g, volL1g * 0.55 + prL1g * 0.85, mixLive);
+        bakedAmbientL1b = lerp(volL1b, volL1b * 0.55 + prL1b * 0.85, mixLive);
         hasSource = true;
     }
     else if (hasVRCLV)
     {
         srcL0 = lvL0; srcL1r = lvL1r; srcL1g = lvL1g; srcL1b = lvL1b;
+        bakedAmbientL0 = volL0; bakedAmbientL1r = volL1r; bakedAmbientL1g = volL1g; bakedAmbientL1b = volL1b;
         hasSource = true;
     }
     else if (probeW > 0.001)
@@ -362,12 +428,14 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
         srcL1r = lerp(bkL1r, prL1r, probeW);
         srcL1g = lerp(bkL1g, prL1g, probeW);
         srcL1b = lerp(bkL1b, prL1b, probeW);
+        bakedAmbientL0 = srcL0; bakedAmbientL1r = srcL1r; bakedAmbientL1g = srcL1g; bakedAmbientL1b = srcL1b;
         hasSource = true;
     }
     else
     {
         float bkValid = 0.0;
         naSampleUnityBakedProbeSH(fd.positionWS, bkValid, srcL0, srcL1r, srcL1g, srcL1b);
+        bakedAmbientL0 = srcL0; bakedAmbientL1r = srcL1r; bakedAmbientL1g = srcL1g; bakedAmbientL1b = srcL1b;
         hasSource = (bkValid > 0.5);
     }
 
@@ -404,12 +472,25 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
 
     // Bidirectional Dark Control:
     //   +0..+1: Monotonic Soft-Toe Dark Rescue (0.0000 in pitch-black horror rooms; 1.0x exact in bright daylight!)
-    //   -0..-1: Smooth ambient/probe crush toward strict 0.0000 while keeping realtime sun/point/spot lights vivid!
+    //   -0..-1: Smooth baked ambient/probe crush toward strict 0.0000 while keeping realtime sun, Unity point/spot lights,
+    //           AND dynamic VRCLV Point Light Volumes vivid!
     float keepInv = saturate(1.0 - crush);
     float crushFalloff = keepInv * keepInv * sqrt(keepInv);
-    float3 rescuedGeoLinear = (crush > 0.001)
-        ? (max(geoSH, 0.0) * crushFalloff)
-        : naApplySoftToeDarkRescue(geoSH, _NaDarkShadowLift);
+    float3 rescuedGeoLinear;
+    if (crush > 0.001)
+    {
+        float3 bakedGeoSH = hasVRCLVPoints
+            ? naEvaluateGeomericsSH(bakedAmbientL0, bakedAmbientL1r, bakedAmbientL1g, bakedAmbientL1b, shN)
+            : geoSH;
+        float3 dynPtGeoSH = hasVRCLVPoints
+            ? naEvaluateGeomericsSH(ptL0, ptL1r, ptL1g, ptL1b, facingN)
+            : float3(0.0, 0.0, 0.0);
+        rescuedGeoLinear = max(bakedGeoSH, 0.0) * crushFalloff + max(dynPtGeoSH, 0.0);
+    }
+    else
+    {
+        rescuedGeoLinear = naApplySoftToeDarkRescue(geoSH, _NaDarkShadowLift);
+    }
     float3 worldDirectLinear = sunLinear + rescuedGeoLinear;
 
     #if defined(UNITY_COLORSPACE_GAMMA)
@@ -471,24 +552,6 @@ float3 naGetLiveVolumeDiffuseColor(NaVRCLVCache lvCache, float3 N)
 
 #if !defined(LIL_OUTLINE)
 
-struct NaGIData
-{
-    float  active;         // 0..1 effective GI presence
-    float  isBakedFallback;// 1 when driven purely by Unity Baked Light Probes / LPPV (prevents double-counting L0!)
-    float  baseInjectedMix;// 0..1 fraction of L0 already injected into fd.lightColor by naInjectVRCLVBaseLighting (prevents double-counting!)
-    float  worldMatched;   // 0..1 effective World Light Match already applied in BEFORE_SHADOW
-    float  bakedOnlyRatio; // 0..1 fraction of illumination coming from indirect/baked SH vs realtime directional sun
-    float3 rescuedGeoSH;   // Per-pixel Geomerics + Soft-Toe rescued environment irradiance
-    float3 L0;             // Combined ambient bounce RGB
-    float3 L1r;            // Combined directional Red SH
-    float3 L1g;            // Combined directional Green SH
-    float3 L1b;            // Combined directional Blue SH
-    float3 dominantDirWS;  // Normalized dominant bounce direction in World Space
-    float3 dominantColor;  // Vivid bounce color from dominant direction
-    float  directionality; // 0..1 strength of directional bounce
-    float3 pointSpec;      // Individual clustered GGX specular accumulated from up to 128 VRC Light Volumes v3 dynamic lights!
-};
-
 NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
 {
     NaGIData gi = (NaGIData)0;
@@ -503,6 +566,7 @@ NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
     gi.dominantColor = 0.0;
     gi.directionality = 0.0;
     gi.pointSpec = 0.0;
+    gi.dynamicPointSpec = 0.0;
 
     if (_NaUseRealtimeGI >= 0.5)
     {
@@ -512,6 +576,7 @@ NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
         if (hasVRCLV)
         {
             gi.pointSpec = lvCache.pointSpec;
+            gi.dynamicPointSpec = lvCache.dynamicPointSpec;
             gi.active = 1.0;
         }
 
@@ -678,7 +743,26 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
         return;
     }
 
-    if (_NaGIStrength <= 0.001) return;
+    // Conservative per-light specular from VRC Light Volumes v3 (soft-knee clamped!):
+    //   - Baked volume specular (gi.pointSpec) obeys crushKeep so Pitch-Dark rooms stay 0.0000
+    //   - Dynamic point-light specular (gi.dynamicPointSpec) stays active even in Pitch-Dark mode!
+    float3 safePtSpec = float3(0.0, 0.0, 0.0);
+    if (_NaUseGGXSpec > 0.5 && _NaGGXStrength > 0.001)
+    {
+        float3 rawSpecIn = gi.pointSpec * crushKeep + gi.dynamicPointSpec;
+        if (dot(rawSpecIn, float3(1.0, 1.0, 1.0)) > 1e-5)
+        {
+            float3 ptSpecCol = lerp(rawSpecIn, lilGray(rawSpecIn).xxx, mono);
+            float3 scaledSpec = ptSpecCol * (max(_NaGGXStrength, 0.0) * max(_NaAddLightSpecScale, 0.0) * faceAtten * 0.48 * unlitKeep);
+            safePtSpec = scaledSpec / (1.0 + scaledSpec * 0.75);
+        }
+    }
+
+    if (_NaGIStrength <= 0.001)
+    {
+        fd.col.rgb = max(fd.col.rgb + safePtSpec, 0.0);
+        return;
+    }
 
     float3 dirL1 = float3(dot(gi.L1r, smoothRefN), dot(gi.L1g, smoothRefN), dot(gi.L1b, smoothRefN));
     // Separate directional wall-bounce contrast (L1) from bright neutral white room pedestal (L0)
@@ -722,15 +806,6 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
     float3 liveHeadroom = max(liveCeil - baseTinted, 0.0);
     float3 safeLiveBounce = (rawLiveBounce * liveHeadroom) / (liveHeadroom + rawLiveBounce + 1e-4);
 
-    // Conservative per-light specular from VRC Light Volumes v3's up to 128 dynamic clustered lights (soft-knee clamped!)
-    float3 safePtSpec = float3(0.0, 0.0, 0.0);
-    if (_NaUseGGXSpec > 0.5 && _NaGGXStrength > 0.001 && dot(gi.pointSpec, float3(1.0, 1.0, 1.0)) > 1e-5)
-    {
-        float3 ptSpecCol = lerp(gi.pointSpec, lilGray(gi.pointSpec).xxx, mono);
-        float3 scaledSpec = ptSpecCol * (max(_NaGGXStrength, 0.0) * max(_NaAddLightSpecScale, 0.0) * faceAtten * 0.48 * unlitKeep * crushKeep);
-        safePtSpec = scaledSpec / (1.0 + scaledSpec * 0.75);
-    }
-
     fd.col.rgb = max(baseTinted + safeLiveBounce + safePtSpec, 0.0);
 }
 
@@ -740,42 +815,11 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
 
 #else
 
-struct NaVRCLVCache
-{
-    float  valid;
-    float  worldMatched;
-    float  bakedOnlyRatio;
-    float3 rescuedGeoSH;
-    float3 L0;
-    float3 L1r;
-    float3 L1g;
-    float3 L1b;
-    float3 pointSpec;
-};
-
 void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCache) { lvCache = (NaVRCLVCache)0; }
 void naInjectVRCLVBaseLighting(inout lilFragData fd) {}
 float3 naGetLiveVolumeDiffuseColor(NaVRCLVCache lvCache, float3 N) { return float3(0.0, 0.0, 0.0); }
 
 #if !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
-struct NaGIData
-{
-    float  active;
-    float  isBakedFallback;
-    float  baseInjectedMix;
-    float  worldMatched;
-    float  bakedOnlyRatio;
-    float3 rescuedGeoSH;
-    float3 L0;
-    float3 L1r;
-    float3 L1g;
-    float3 L1b;
-    float3 dominantDirWS;
-    float3 dominantColor;
-    float  directionality;
-    float3 pointSpec;
-};
-
 NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
 {
     NaGIData gi = (NaGIData)0;

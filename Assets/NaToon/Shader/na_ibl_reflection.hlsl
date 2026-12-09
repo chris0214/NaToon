@@ -53,15 +53,10 @@ void naApplyIBLReflection(inout lilFragData fd, float giActive, float3 giL0, flo
     float mapMix = saturate(_NaIBLUseLilMaps);
     if (mapMix > 0.001)
     {
-        #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_SmoothnessTex)
-            float mapSmooth = LIL_SAMPLE_2D_ST(_SmoothnessTex, sampler_MainTex, fd.uvMain).r;
-            float mapRough = clamp(1.0 - mapSmooth * saturate(_Smoothness), 0.04, 0.98);
-            rough = lerp(rough, mapRough, mapMix);
-        #endif
-        #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_MetallicGlossMap)
-            float mapMetal = LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, fd.uvMain).r * saturate(_Metallic);
-            metallic = lerp(metallic, mapMetal, mapMix);
-        #endif
+        float mapRough = clamp(1.0 - naSampleLilSmoothness(fd.uvMain), 0.04, 0.98);
+        float mapMetal = naSampleLilMetallic(fd.uvMain, metallic);
+        rough    = lerp(rough,    mapRough, mapMix);
+        metallic = lerp(metallic, mapMetal, mapMix);
     }
 
     float3 N = naGetFacingNormal(naSafeNormalize(fd.N, float3(0.0, 1.0, 0.0)), fd.facing);

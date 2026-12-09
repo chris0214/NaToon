@@ -39,16 +39,13 @@ void naApplyCustomGGXSpecular(inout lilFragData fd, float giActive, float3 giDom
         }
     #endif
 
-    // Optional modulation from stock lilToon _SmoothnessTex if assigned & requested
+    // Optional modulation from stock lilToon _SmoothnessTex * _Smoothness (unified Editor/Build formula)
     float effRoughness = clamp(_NaGGXRoughness, 0.04, 0.96);
-    #if defined(LIL_FEATURE_REFLECTION) && defined(LIL_FEATURE_SmoothnessTex)
-        if (_NaGGXUseSmoothMap > 0.001)
-        {
-            float mapSmooth = LIL_SAMPLE_2D_ST(_SmoothnessTex, sampler_MainTex, fd.uvMain).r;
-            float mapRough = clamp(1.0 - mapSmooth * _Smoothness, 0.04, 0.96);
-            effRoughness = lerp(effRoughness, mapRough, saturate(_NaGGXUseSmoothMap));
-        }
-    #endif
+    if (_NaGGXUseSmoothMap > 0.001)
+    {
+        float mapRough = clamp(1.0 - naSampleLilSmoothness(fd.uvMain), 0.04, 0.96);
+        effRoughness = lerp(effRoughness, mapRough, saturate(_NaGGXUseSmoothMap));
+    }
 
     float3 H = naSafeNormalize(L + V, N);
     float NoH = saturate(dot(N, H));

@@ -263,62 +263,9 @@ namespace lilToon
             bool clonedPersisted = false;
             try
             {
-            string srcAssetPath = AssetDatabase.GetAssetPath(srcMesh);
-            string normalizedSrcPath = !string.IsNullOrEmpty(srcAssetPath) ? srcAssetPath.Replace('\\', '/') : "";
-            bool isRebakingExistingAsset = normalizedSrcPath.StartsWith(BakedMeshFolder + "/", System.StringComparison.OrdinalIgnoreCase)
-                                        && normalizedSrcPath.EndsWith("_HairUV7.asset", System.StringComparison.OrdinalIgnoreCase);
-
-            string assetPath;
-            string safeAssetName;
-            if (isRebakingExistingAsset)
-            {
-                assetPath = normalizedSrcPath;
-                safeAssetName = Path.GetFileNameWithoutExtension(normalizedSrcPath);
-                cloned.name = safeAssetName;
-            }
-            else
-            {
-                string cleanSrcName = srcMesh.name.Replace("_HairUV7", "");
-                Animator parentAnim = renderer.GetComponentInParent<Animator>();
-                Transform ownerRoot = parentAnim != null ? parentAnim.transform : renderer.transform.root;
-                string rootName = ownerRoot != null ? ownerRoot.name : "Avatar";
-                string safeRoot = SanitizeFileName(rootName);
-                string safeSrc = SanitizeFileName(cleanSrcName);
-                string prefix = safeRoot + "_";
-                while (safeSrc.StartsWith(prefix))
-                {
-                    safeSrc = safeSrc.Substring(prefix.Length);
-                }
-                // Deterministic short hash from source mesh asset GUID (or vertex/submesh fingerprint) prevents
-                // two different avatars sharing a parent organizer folder from ever colliding on same mesh names (e.g. "Hair")!
-                string srcGuid = !string.IsNullOrEmpty(srcAssetPath) ? AssetDatabase.AssetPathToGUID(srcAssetPath) : "";
-                string shortTag;
-                if (!string.IsNullOrEmpty(srcGuid) && srcGuid.Length >= 6)
-                {
-                    shortTag = srcGuid.Substring(0, 6);
-                }
-                else
-                {
-                    int fp = (srcMesh.vertexCount * 397) ^ (srcMesh.subMeshCount * 17) ^ SanitizeFileName(renderer.name).GetHashCode();
-                    shortTag = (fp & 0xFFFFFF).ToString("x6");
-                }
-                // Strip any previous trailing _xxxxxx hash if re-baking an already-baked mesh
-                if (safeSrc.Length > 7 && safeSrc[safeSrc.Length - 7] == '_')
-                {
-                    string tail = safeSrc.Substring(safeSrc.Length - 6);
-                    bool allHex = true;
-                    for (int k = 0; k < 6; k++)
-                    {
-                        char ch = tail[k];
-                        bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F');
-                        if (!hex) { allHex = false; break; }
-                    }
-                    if (allHex) safeSrc = safeSrc.Substring(0, safeSrc.Length - 7);
-                }
-                safeAssetName = $"{safeRoot}_{safeSrc}_{shortTag}_HairUV7";
-                cloned.name = safeAssetName;
-                assetPath = $"{BakedMeshFolder}/{safeAssetName}.asset";
-            }
+            string assetPath = ResolveSafeBakeAssetPath(renderer, srcMesh, out bool canOverwriteInPlace);
+            string safeAssetName = Path.GetFileNameWithoutExtension(assetPath);
+            cloned.name = safeAssetName;
 
             Vector3[] verts = cloned.vertices;
             Vector3[] normals = cloned.normals;
@@ -415,9 +362,10 @@ namespace lilToon
 
             cloned.SetUVs(TargetUVChannel, uv7);
 
-            // Save or update Mesh asset in-place (preserves GUIDs on repeated bakes!)
+            // Save or update Mesh asset (in-place ONLY when re-baking an exclusive already-baked asset owned solely by this renderer;
+            // baking from a shared source mesh allocates a dedicated asset path so sibling renderers are NEVER overwritten!)
             EnsureFolder(BakedMeshFolder);
-            Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(assetPath);
+            Mesh existing = canOverwriteInPlace ? AssetDatabase.LoadAssetAtPath<Mesh>(assetPath) : null;
             Mesh finalAsset;
             if (existing != null)
             {
@@ -435,12 +383,13 @@ namespace lilToon
             }
             AssetDatabase.SaveAssets();
 
-            // Assign to renderer with Undo
+            // Assign to renderer with Undo + Prefab instance override recording
             if (renderer is SkinnedMeshRenderer smr)
             {
                 Undo.RecordObject(smr, "Assign NaToon UV7 Baked Hair Mesh");
                 smr.sharedMesh = finalAsset;
                 EditorUtility.SetDirty(smr);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(smr);
             }
             else
             {
@@ -450,6 +399,7 @@ namespace lilToon
                     Undo.RecordObject(mf, "Assign NaToon UV7 Baked Hair Mesh");
                     mf.sharedMesh = finalAsset;
                     EditorUtility.SetDirty(mf);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(mf);
                 }
             }
 
@@ -465,7 +415,65 @@ namespace lilToon
             }
         }
 
-        public static int ApplyBakedModeToHairMaterials(Renderer renderer, bool fallbackAllIfNoHairRole = false)
+        private static string ResolveSafeBakeAssetPath(Renderer renderer, Mesh srcMesh, out bool canOverwriteInPlace)
+        {
+            string srcAssetPath = AssetDatabase.GetAssetPath(srcMesh);
+            string normalizedSrcPath = !string.IsNullOrEmpty(srcAssetPath) ? srcAssetPath.Replace('\\', '/') : "";
+            bool isRebakingExistingAsset = normalizedSrcPath.StartsWith(BakedMeshFolder + "/", System.StringComparison.OrdinalIgnoreCase)
+                                        && normalizedSrcPath.EndsWith("_HairUV7.asset", System.StringComparison.OrdinalIgnoreCase);
+
+            Animator parentAnim = renderer.GetComponentInParent<Animator>(true);
+            Transform ownerRoot = parentAnim != null ? parentAnim.transform : renderer.transform.root;
+
+            if (isRebakingExistingAsset && !IsMeshSharedWithOtherRenderer(renderer, ownerRoot, srcMesh))
+            {
+                canOverwriteInPlace = true;
+                return normalizedSrcPath;
+            }
+
+            canOverwriteInPlace = false;
+            string cleanSrcName = srcMesh.name.Replace("_HairUV7", "");
+            string rootName = ownerRoot != null ? ownerRoot.name : "Avatar";
+            string safeRoot = SanitizeFileName(rootName);
+            string safeSrc = SanitizeFileName(cleanSrcName);
+            string prefix = safeRoot + "_";
+            while (safeSrc.StartsWith(prefix))
+            {
+                safeSrc = safeSrc.Substring(prefix.Length);
+            }
+
+            string srcKey = NaToonAvatarTool.ComputeSourceAssetKey(srcMesh);
+            string shortTag = !string.IsNullOrEmpty(srcKey)
+                ? NaToonAvatarTool.ComputeShortSourceTag(srcMesh, $"{srcKey}|{srcMesh.name}|{srcMesh.vertexCount}|{srcMesh.subMeshCount}")
+                : NaToonAvatarTool.ComputeShortSourceTag(null, $"{srcMesh.name}|{srcMesh.vertexCount}|{srcMesh.subMeshCount}|{SanitizeFileName(renderer.name)}");
+
+            string stem = $"{safeRoot}_{safeSrc}_{shortTag}";
+            string candidate = $"{BakedMeshFolder}/{stem}_HairUV7.asset";
+            int dedupe = 2;
+            while (AssetDatabase.LoadMainAssetAtPath(candidate) != null)
+            {
+                candidate = $"{BakedMeshFolder}/{stem}_{dedupe}_HairUV7.asset";
+                dedupe++;
+            }
+            return candidate;
+        }
+
+        private static bool IsMeshSharedWithOtherRenderer(Renderer targetRenderer, Transform ownerRoot, Mesh mesh)
+        {
+            if (mesh == null) return false;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<Renderer>(true))
+            {
+                if (r == null || r == targetRenderer) continue;
+                if (GetSharedMesh(r) == mesh) return true;
+            }
+            return false;
+        }
+
+        public static int ApplyBakedModeToHairMaterials(
+            Renderer renderer,
+            bool fallbackAllIfNoHairRole = false,
+            bool preserveExplicitCustomMode = false,
+            HashSet<Material> forceEnableMaterials = null)
         {
             if (renderer == null) return 0;
             int updated = 0;
@@ -480,6 +488,15 @@ namespace lilToon
                 bool isHairMat = NaToonStylePresets.DetectRole(m) == NaToonMaterialRole.Hair
                               || (m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") > 0.5f);
                 if (!isHairMat) continue;
+
+                bool forceEnable = forceEnableMaterials != null && forceEnableMaterials.Contains(m);
+                if (preserveExplicitCustomMode && !forceEnable)
+                {
+                    // Respect materials where the artist explicitly disabled hair spec or selected non-UV7 normal source (2/3)
+                    bool specOff = m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") <= 0.5f;
+                    bool nonUv7Src = m.HasProperty("_NaHairNormalSource") && m.GetFloat("_NaHairNormalSource") >= 1.5f;
+                    if (specOff || nonUv7Src) continue;
+                }
 
                 Undo.RecordObject(m, "Enable Baked UV7 Hair Specular");
                 if (m.HasProperty("_NaUseHairSpec")) m.SetFloat("_NaUseHairSpec", 1f);

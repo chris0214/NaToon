@@ -40,6 +40,15 @@
             float _AlphaMaskMode;
             float _AlphaMaskScale;
             float _AlphaMaskValue;
+            sampler2D _DissolveMask;
+            float4 _DissolveMask_ST;
+            float4 _DissolveParams;
+            float4 _DissolvePos;
+            sampler2D _DissolveNoiseMask;
+            float4 _DissolveNoiseMask_ST;
+            float4 _DissolveNoiseMask_ScrollRotate;
+            float _DissolveNoiseStrength;
+            float _Invisible;
             float _AsUnlit;
             float _MonochromeLighting;
 
@@ -76,6 +85,7 @@
                 float4 pos : SV_POSITION;
                 float2 uvRaw : TEXCOORD0;
                 float lightVis : TEXCOORD1;
+                float3 posOS : TEXCOORD2;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -99,7 +109,7 @@
                 UNITY_INITIALIZE_OUTPUT(naHairV2F, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 
-                if (_NaUseHairShadow < 0.5)
+                if (_NaUseHairShadow < 0.5 || _Invisible > 0.5)
                 {
                     o.pos = float4(0.0, 0.0, 0.0, 0.0);
                     o.uvRaw = float2(0.0, 0.0);
@@ -261,7 +271,56 @@
                 o.pos = clipPos;
                 o.uvRaw = v.uv;
                 o.lightVis = lightVis;
+                o.posOS = v.vertex.xyz;
                 return o;
+            }
+
+            // Matches stock lilToon lilCalcDissolveWithNoise (Modes 1=Mask, 2=UV, 3=Position) so hair dissolved away
+            // by wardrobe/hair-swap animations NEVER leaves ghost bang shadows or decrements face Stencil!
+            float naHairEvalDissolveMask(float2 uvRaw, float3 posOS)
+            {
+                float mode  = round(_DissolveParams.x);
+                if (mode < 0.5) return 1.0;
+
+                float shape = round(_DissolveParams.y);
+                float border = _DissolveParams.z;
+
+                float2 noiseUV = uvRaw * _DissolveNoiseMask_ST.xy + _DissolveNoiseMask_ST.zw + frac(_DissolveNoiseMask_ScrollRotate.xy * _Time.y);
+                float noise = (tex2D(_DissolveNoiseMask, noiseUV).r - 0.5) * _DissolveNoiseStrength;
+
+                float metric = 1.0;
+                if (mode < 1.5)
+                {
+                    float2 maskUV = uvRaw * _DissolveMask_ST.xy + _DissolveMask_ST.zw;
+                    metric = tex2D(_DissolveMask, maskUV).r + noise;
+                }
+                else if (mode < 2.5)
+                {
+                    if (shape > 0.5)
+                    {
+                        float len2Sq = dot(_DissolvePos.xy, _DissolvePos.xy);
+                        float2 dir2 = (len2Sq > 1e-8) ? (_DissolvePos.xy * rsqrt(len2Sq)) : float2(1.0, 0.0);
+                        metric = dot(uvRaw, dir2) + noise;
+                    }
+                    else
+                    {
+                        metric = distance(uvRaw, _DissolvePos.xy) + noise;
+                    }
+                }
+                else
+                {
+                    if (shape > 0.5)
+                    {
+                        float3 dir3 = naHairSafeNormalize(_DissolvePos.xyz, float3(0.0, 1.0, 0.0));
+                        metric = dot(posOS, dir3) + noise;
+                    }
+                    else
+                    {
+                        metric = distance(posOS, _DissolvePos.xyz) + noise;
+                    }
+                }
+
+                return (metric > border) ? 1.0 : 0.0;
             }
 
             float2 naHairCalcMainUV(float2 uv, float4 st, float4 sr)
@@ -292,6 +351,7 @@
                     else if (_AlphaMaskMode < 3.5) alpha = saturate(alpha + maskVal);
                     else                           alpha = saturate(alpha - maskVal);
                 }
+                alpha *= naHairEvalDissolveMask(i.uvRaw, i.posOS);
                 clip(alpha - _NaHairShadowCutoff);
                 float alphaOpacity = saturate(alpha);
                 float strength = saturate(_NaHairShadowColor.a * alphaOpacity * i.lightVis * (1.0 - saturate(_AsUnlit)));

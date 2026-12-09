@@ -17,6 +17,7 @@ namespace lilToon
         public int DisabledFakeShadowCount;
         public readonly List<string> SkippedSpecialMaterials = new List<string>();
         public readonly Dictionary<Material, Material> MaterialMap = new Dictionary<Material, Material>();
+        public readonly HashSet<Material> NewlyConvertedMaterials = new HashSet<Material>();
         public readonly List<AnimationClip> AffectedAnimationClips = new List<AnimationClip>();
         public int AffectedClipKeyframeCount;
         public int RemappedAnimationClipCount;
@@ -66,7 +67,7 @@ namespace lilToon
             string targetFolder = BuildAvatarMaterialFolder(go);
             NaToonConversionReport report = ConvertAvatarHierarchyToNaToonWithReport(
                 go, targetFolder, highQuality: true, cloneMaterials: true, autoRemapAnimations: false);
-            int bakedHairCount = BakeHairUV7ForAvatar(go);
+            int bakedHairCount = BakeHairUV7ForAvatar(go, skipAlreadyBaked: true, newlyConvertedMaterials: report.NewlyConvertedMaterials);
 
             if (report.AffectedAnimationClips.Count > 0)
             {
@@ -226,6 +227,10 @@ namespace lilToon
             bool cloneMaterials,
             bool autoRemapAnimations = false)
         {
+            if (string.IsNullOrEmpty(matSaveFolder) && root != null)
+            {
+                matSaveFolder = BuildAvatarMaterialFolder(root);
+            }
             var report = new NaToonConversionReport { OutputFolder = matSaveFolder };
             if (root == null) return report;
             if (cloneMaterials) EnsureAssetFolder(matSaveFolder);
@@ -237,6 +242,11 @@ namespace lilToon
             var renderers = root.GetComponentsInChildren<Renderer>(true);
             const int faceStencilRef = 86;
 
+            // Pre-pass: index every proven existing NaToon material on the avatar AND in matSaveFolder
+            // so hierarchy order can NEVER let a newly added stock accessory overwrite an existing tuned NaToon material.
+            var materialIndex = new NaToonMaterialIndex(usedAssetPaths);
+            materialIndex.IndexAvatarAndFolder(root, cloneMaterials ? matSaveFolder : null);
+
             foreach (var r in renderers)
             {
                 var mats = r.sharedMaterials;
@@ -247,24 +257,61 @@ namespace lilToon
                     Material srcMat = mats[i];
                     if (srcMat == null || srcMat.shader == null) continue;
 
+                    NaToonMaterialEligibility eligibility = NaToonMaterialOwnership.ClassifySourceMaterial(srcMat);
+
                     // Preserve already-converted NaToon materials untouched so adding a new stock lilToon accessory
                     // and re-running one-click conversion NEVER resets the user's previously tuned materials!
-                    if (srcMat.shader.name.Contains("NaToon"))
+                    if (eligibility == NaToonMaterialEligibility.AlreadyNaToon)
                     {
-                        string existingPath = AssetDatabase.GetAssetPath(srcMat)?.Replace('\\', '/');
-                        if (!string.IsNullOrEmpty(existingPath)) usedAssetPaths.Add(existingPath);
+                        materialIndex.IndexMaterial(srcMat);
                         matCache[srcMat] = srcMat;
                         if (preservedSet.Add(srcMat)) report.PreservedExistingNaToonCount++;
+                        continue;
+                    }
+
+                    // Always check current source shader eligibility BEFORE attempting clone reuse so a source material
+                    // that was later switched to a special shader (Fur/Gem/Refraction/etc.) is skipped, not downgraded!
+                    if (eligibility == NaToonMaterialEligibility.UnsupportedSpecial)
+                    {
+                        if (skippedSet.Add(srcMat))
+                        {
+                            string entry = $"{srcMat.name} ({srcMat.shader.name})";
+                            report.SkippedSpecialMaterials.Add(entry);
+                            Debug.LogWarning($"[NaToon] 跳过特殊 lilToon 材质以避免特征丢失：{entry}");
+                        }
+                        continue;
+                    }
+
+                    if (eligibility == NaToonMaterialEligibility.NonLilToon) continue;
+
+                    // If an already-tuned NaToon clone for this exact convertible lilToon source already exists,
+                    // reuse it directly instead of overwriting its tuned parameters with defaults!
+                    if (eligibility == NaToonMaterialEligibility.ConvertibleLilToon &&
+                        cloneMaterials &&
+                        materialIndex.TryFindProvenMatch(srcMat, out Material reusedTuned) &&
+                        reusedTuned != null)
+                    {
+                        matCache[srcMat] = reusedTuned;
+                        if (preservedSet.Add(reusedTuned)) report.PreservedExistingNaToonCount++;
+                        if (reusedTuned != srcMat)
+                        {
+                            mats[i] = reusedTuned;
+                            changed = true;
+                        }
                         continue;
                     }
 
                     Material converted = ConvertSingleMaterialIfSupported(
                         srcMat, matSaveFolder, highQuality, cloneMaterials, faceStencilRef,
                         matCache, usedAssetPaths, skippedSet, report);
-                    if (converted != null && converted != srcMat)
+                    if (converted != null)
                     {
-                        mats[i] = converted;
-                        changed = true;
+                        materialIndex.IndexMaterial(converted);
+                        if (converted != srcMat)
+                        {
+                            mats[i] = converted;
+                            changed = true;
+                        }
                     }
                 }
 
@@ -273,14 +320,15 @@ namespace lilToon
                     Undo.RecordObject(r, "Assign NaToon Materials");
                     r.sharedMaterials = mats;
                     EditorUtility.SetDirty(r);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(r);
                 }
             }
 
-            // Scan Animator / VRCAvatarDescriptor AnimationClips for material-swap curves.
-            // Keep scan strictly read-only when autoRemapAnimations is false so declining remap never creates orphan assets or mutates unmounted materials!
+            // Scan Animator / VRCAvatarDescriptor AnimationClips for material-swap curves (strictly read-only;
+            // RemapAvatarAnimationsNonDestructive converts any unmapped stock materials AFTER indexing existing tuned clones!)
             NaToonAnimationRemapper.ScanAnimationMaterialReferences(
                 root, matSaveFolder, highQuality, cloneMaterials, faceStencilRef,
-                matCache, usedAssetPaths, skippedSet, report, convertUnmappedMaterials: autoRemapAnimations && cloneMaterials);
+                matCache, usedAssetPaths, skippedSet, report, convertUnmappedMaterials: false);
 
             if (autoRemapAnimations && report.AffectedAnimationClips.Count > 0 && cloneMaterials)
             {
@@ -355,11 +403,14 @@ namespace lilToon
             string matSaveFolder,
             Material srcMat,
             string suffix,
-            HashSet<string> usedAssetPaths)
+            HashSet<string> usedAssetPaths,
+            bool allowReuseOwnedSameSource = false)
         {
             string normFolder = matSaveFolder.Replace('\\', '/').TrimEnd('/');
             string srcPath = AssetDatabase.GetAssetPath(srcMat)?.Replace('\\', '/') ?? "";
-            if (!string.IsNullOrEmpty(srcPath) &&
+            bool srcIsAlreadyConverted = srcMat != null && srcMat.shader != null && srcMat.shader.name.Contains("NaToon");
+            if (srcIsAlreadyConverted &&
+                !string.IsNullOrEmpty(srcPath) &&
                 srcPath.StartsWith(normFolder + "/", StringComparison.OrdinalIgnoreCase) &&
                 srcPath.EndsWith(suffix + ".mat", StringComparison.OrdinalIgnoreCase))
             {
@@ -373,9 +424,19 @@ namespace lilToon
                 baseName = baseName.Substring(0, baseName.Length - suffix.Length);
             }
             string tag = ComputeShortSourceTag(srcMat, srcMat.name);
+            string srcKey = ComputeSourceAssetKey(srcMat);
+
+            bool IsSlotUsable(string path)
+            {
+                NaToonPathSlotStatus slot = NaToonMaterialOwnership.InspectMaterialOutputSlot(
+                    path, srcMat, srcPath, srcKey, suffix, usedAssetPaths);
+                if (slot == NaToonPathSlotStatus.Available) return true;
+                return allowReuseOwnedSameSource && slot == NaToonPathSlotStatus.OwnedBySameSource;
+            }
+
             string candidate = $"{normFolder}/{baseName}_{tag}{suffix}.mat";
             int dedupe = 2;
-            while (usedAssetPaths.Contains(candidate))
+            while (!IsSlotUsable(candidate))
             {
                 candidate = $"{normFolder}/{baseName}_{tag}_{dedupe}{suffix}.mat";
                 dedupe++;
@@ -399,22 +460,23 @@ namespace lilToon
             if (matCache.TryGetValue(srcMat, out Material cached)) return cached;
 
             string shaderName = srcMat.shader.name;
+            NaToonMaterialEligibility eligibility = NaToonMaterialOwnership.ClassifySourceMaterial(srcMat);
 
             // Already NaToon -> preserve untouched!
-            if (shaderName.Contains("NaToon"))
+            if (eligibility == NaToonMaterialEligibility.AlreadyNaToon)
             {
                 matCache[srcMat] = srcMat;
                 return srcMat;
             }
 
             // Disable legacy lilToon FakeShadow material on NaToon side so built-in Stencil Hair Shadow shines cleanly
-            if (IsLilToonFakeShadowMaterial(srcMat))
+            if (eligibility == NaToonMaterialEligibility.FakeShadow)
             {
                 return CreateDisabledFakeShadowClone(srcMat, matSaveFolder, cloneMaterials, matCache, usedAssetPaths, report);
             }
 
             // Preserve special lilToon shaders (Fur, Gem, Refraction, Multi, Tessellation, Overlay, OutlineOnly) untouched!
-            if (IsUnsupportedSpecialLilToonShader(srcMat.shader))
+            if (eligibility == NaToonMaterialEligibility.UnsupportedSpecial)
             {
                 if (skippedSet.Add(srcMat))
                 {
@@ -425,7 +487,7 @@ namespace lilToon
                 return null;
             }
 
-            if (!shaderName.Contains("lilToon")) return null;
+            if (eligibility != NaToonMaterialEligibility.ConvertibleLilToon) return null;
 
             Shader targetShader = MapToNaToonShader(srcMat.shader);
             if (targetShader == null || !targetShader.name.Contains("NaToon"))
@@ -451,6 +513,7 @@ namespace lilToon
 
             EditorUtility.SetDirty(dstMat);
             matCache[srcMat] = dstMat;
+            report.NewlyConvertedMaterials.Add(dstMat);
             report.ConvertedMaterialCount++;
             return dstMat;
         }
@@ -486,7 +549,14 @@ namespace lilToon
 
             if (cloneMaterials)
             {
-                string path = ResolveUniqueMaterialOutputPath(matSaveFolder, srcMat, "_DisabledForNaToon", usedAssetPaths);
+                string origSrcKey = ComputeSourceAssetKey(srcMat);
+                if (!string.IsNullOrEmpty(origSrcKey))
+                {
+                    hiddenMat.SetOverrideTag(SourceGuidTagKey, origSrcKey);
+                    hiddenMat.SetOverrideTag(SourceNameTagKey, srcMat.name);
+                }
+
+                string path = ResolveUniqueMaterialOutputPath(matSaveFolder, srcMat, "_DisabledForNaToon", usedAssetPaths, allowReuseOwnedSameSource: true);
                 Material existingHidden = AssetDatabase.LoadAssetAtPath<Material>(path);
                 if (existingHidden != null)
                 {
@@ -583,6 +653,7 @@ namespace lilToon
                     Undo.RecordObject(r, "Replace Legacy FakeShadow With Disabled Clone");
                     r.sharedMaterials = mats;
                     EditorUtility.SetDirty(r);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(r);
                 }
             }
         }
@@ -595,20 +666,9 @@ namespace lilToon
         {
             if (!cloneMaterials) return srcMat;
 
-            string path = ResolveUniqueMaterialOutputPath(matSaveFolder, srcMat, "_NaToon", usedAssetPaths);
-            Material existingMat = AssetDatabase.LoadAssetAtPath<Material>(path);
-            if (existingMat != null)
-            {
-                string keptName = existingMat.name;
-                if (existingMat != srcMat)
-                {
-                    Undo.RecordObject(existingMat, "Update NaToon Material Clone");
-                    EditorUtility.CopySerialized(srcMat, existingMat);
-                    existingMat.name = keptName;
-                }
-                return existingMat;
-            }
-
+            // Never overwrite ANY pre-existing disk asset when creating a new clone:
+            // already-owned same-source NaToon clones are reused untouched upfront via NaToonMaterialIndex.
+            string path = ResolveUniqueMaterialOutputPath(matSaveFolder, srcMat, "_NaToon", usedAssetPaths, allowReuseOwnedSameSource: false);
             Material dstMat = new Material(srcMat) { name = Path.GetFileNameWithoutExtension(path) };
             AssetDatabase.CreateAsset(dstMat, path);
             return AssetDatabase.LoadAssetAtPath<Material>(path);
@@ -722,16 +782,45 @@ namespace lilToon
         //----------------------------------------------------------------------------------------------------------------------
         // Hair UV7 Batch Baker, Asset Path Helpers & 16-Shader Compiler Verifier
         //----------------------------------------------------------------------------------------------------------------------
-        public static int BakeHairUV7ForAvatar(GameObject root)
+        public static int BakeHairUV7ForAvatar(GameObject root, bool skipAlreadyBaked = true)
         {
             if (root == null) return 0;
+            return BakeHairUV7ForRenderers(root.GetComponentsInChildren<Renderer>(true), skipAlreadyBaked, preserveExplicitCustomMode: false);
+        }
+
+        public static int BakeHairUV7ForAvatar(GameObject root, bool skipAlreadyBaked, HashSet<Material> newlyConvertedMaterials)
+        {
+            if (root == null) return 0;
+            bool preserveExisting = newlyConvertedMaterials != null;
+            return BakeHairUV7ForRenderers(
+                root.GetComponentsInChildren<Renderer>(true),
+                skipAlreadyBaked,
+                preserveExplicitCustomMode: preserveExisting,
+                forceEnableMaterials: newlyConvertedMaterials);
+        }
+
+        public static int BakeHairUV7ForRenderers(
+            IEnumerable<Renderer> renderers,
+            bool skipAlreadyBaked = true,
+            bool preserveExplicitCustomMode = true,
+            HashSet<Material> forceEnableMaterials = null)
+        {
+            if (renderers == null) return 0;
             int bakedCount = 0;
-            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            var seen = new HashSet<Renderer>();
+            foreach (var r in renderers)
             {
+                if (r == null || !seen.Add(r)) continue;
                 if (!NaToonStylePresets.IsHairRenderer(r)) continue;
+
+                // When preserving explicit custom modes (e.g. re-running one-click convert after adding an unrelated accessory),
+                // skip baking renderers whose existing NaToon hair materials explicitly opted out of UV7 hair specular.
+                if (preserveExplicitCustomMode && !RendererHasMaterialEligibleForUV7Bake(r, forceEnableMaterials)) continue;
 
                 Mesh mesh = NaToonHairNormalBaker.GetSharedMesh(r);
                 if (mesh == null) continue;
+                if (skipAlreadyBaked && NaToonHairNormalBaker.HasBakedUV7SphericalNormals(mesh)) continue;
+
                 string statusMsg;
                 Mesh baked = NaToonHairNormalBaker.BakeRendererHairToUV7(
                     r,
@@ -744,11 +833,34 @@ namespace lilToon
                     out statusMsg);
                 if (baked != null)
                 {
-                    NaToonHairNormalBaker.ApplyBakedModeToHairMaterials(r);
+                    NaToonHairNormalBaker.ApplyBakedModeToHairMaterials(
+                        r,
+                        fallbackAllIfNoHairRole: false,
+                        preserveExplicitCustomMode: preserveExplicitCustomMode,
+                        forceEnableMaterials: forceEnableMaterials);
                     bakedCount++;
                 }
             }
             return bakedCount;
+        }
+
+        private static bool RendererHasMaterialEligibleForUV7Bake(Renderer r, HashSet<Material> forceEnableMaterials)
+        {
+            if (r == null || r.sharedMaterials == null) return false;
+            foreach (var m in r.sharedMaterials)
+            {
+                if (m == null || m.shader == null || !m.shader.name.Contains("NaToon")) continue;
+                bool isHairMat = NaToonStylePresets.DetectRole(m) == NaToonMaterialRole.Hair
+                              || (m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") > 0.5f);
+                if (!isHairMat) continue;
+
+                if (forceEnableMaterials != null && forceEnableMaterials.Contains(m)) return true;
+
+                bool specOff = m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") <= 0.5f;
+                bool nonUv7Src = m.HasProperty("_NaHairNormalSource") && m.GetFloat("_NaHairNormalSource") >= 1.5f;
+                if (!specOff && !nonUv7Src) return true;
+            }
+            return false;
         }
 
         public static void EnsureAssetFolder(string assetPath)

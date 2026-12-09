@@ -364,7 +364,7 @@ namespace lilToon
                     {
                         string targetFolder = NaToonAvatarTool.BuildAvatarMaterialFolder(_targetAvatar);
                         NaToonConversionReport report = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(_targetAvatar, targetFolder, highQuality: true, cloneMaterials: true, autoRemapAnimations: false);
-                        int baked = NaToonAvatarTool.BakeHairUV7ForAvatar(_targetAvatar);
+                        int baked = NaToonAvatarTool.BakeHairUV7ForAvatar(_targetAvatar, skipAlreadyBaked: true, newlyConvertedMaterials: report.NewlyConvertedMaterials);
                         if (report.AffectedAnimationClips.Count > 0)
                         {
                             bool remapNow = EditorUtility.DisplayDialog(
@@ -1352,13 +1352,14 @@ namespace lilToon
             }
             AvatarHealthCheckReport rpt = _cachedHealthReport;
             int fixable = rpt.FixableIssueCategoryCount;
+            int manualWarnings = rpt.ManualWarningCategoryCount;
 
-            NaToonEditorUI.BeginCard(fixable == 0 ? NaToonEditorUI.AccentOk : NaToonEditorUI.AccentWarn);
+            NaToonEditorUI.BeginCard((fixable == 0 && manualWarnings == 0) ? NaToonEditorUI.AccentOk : NaToonEditorUI.AccentWarn);
             if (isCustomScope)
             {
                 EditorGUILayout.LabelField("提示：上传体检与一键修复面向整个角色所有材质。", NaToonEditorUI.MiniMutedStyle);
             }
-            if (fixable == 0)
+            if (fixable == 0 && manualWarnings == 0)
             {
                 NaToonEditorUI.DrawCallout("VRChat 上传体检：全部 7 项通过，可直接上传。", NaCalloutKind.Success);
             }
@@ -1368,12 +1369,22 @@ namespace lilToon
                 var lines = new List<string>();
                 if (rpt.MultiLightDesyncMats.Count > 0) lines.Add($"• 多光源未同步 Add（{rpt.MultiLightDesyncMats.Count} 个）");
                 if (rpt.OutlineMismatchMats.Count > 0) lines.Add($"• 描边未切带描边 Shader（{rpt.OutlineMismatchMats.Count} 个）");
-                if (rpt.BadFaceStencilMats.Count > 0 || rpt.BadHairStencilMats.Count > 0)
+                if (rpt.BadFaceStencilMats.Count > 0 || rpt.BadHairStencilMats.Count > 0 || rpt.BadHairShadowQueueMats.Count > 0)
                 {
-                    string detail = (rpt.BadFaceStencilMats.Count > 0 && rpt.BadHairStencilMats.Count > 0)
-                        ? $"脸部与头发 Stencil {expRef} 均未配对"
-                        : (rpt.BadFaceStencilMats.Count > 0 ? $"脸部 Stencil {expRef} 未配对" : $"头发刘海影 Stencil Ref 非 {expRef}（{rpt.BadHairStencilMats.Count} 个）");
-                    lines.Add($"• {detail}");
+                    var parts = new List<string>();
+                    if (rpt.BadFaceStencilMats.Count > 0 && rpt.BadHairStencilMats.Count > 0)
+                        parts.Add($"脸部与头发 Stencil {expRef} 均未配对");
+                    else if (rpt.BadFaceStencilMats.Count > 0)
+                        parts.Add($"脸部 Stencil {expRef} 未配对");
+                    else if (rpt.BadHairStencilMats.Count > 0)
+                        parts.Add($"头发刘海影 Stencil Ref 非 {expRef}（{rpt.BadHairStencilMats.Count} 个）");
+                    if (rpt.BadHairShadowQueueMats.Count > 0)
+                        parts.Add($"头发渲染队列早于或等于脸部（{rpt.BadHairShadowQueueMats.Count} 个，同队列无法保证刘海影稳定显示）");
+                    lines.Add("• " + string.Join("；", parts));
+                }
+                if (rpt.HairShadowDepthQueueConflictMats.Count > 0)
+                {
+                    lines.Add($"• [需手动处理] 脸部队列（{rpt.MaxFaceStencilQueue}）≥ 2500 而头发队列 ≤ 2500（{rpt.HairShadowDepthQueueConflictMats.Count} 个）：自动拉高头发会使其从相机深度纹理消失，建议先将脸部队列改回 ≤ 2499");
                 }
                 if (rpt.ActiveFakeShadows.Count > 0) lines.Add($"• 残留旧版 FakeShadow（{rpt.ActiveFakeShadows.Count} 个）");
                 if (rpt.UnbakedHairRenderers.Count > 0) lines.Add($"• 头发尚未烘焙 UV7（{rpt.UnbakedHairRenderers.Count} 个）");
@@ -1383,12 +1394,14 @@ namespace lilToon
                 NaToonEditorUI.DrawCallout(string.Join("\n", lines), NaCalloutKind.Warning);
                 EditorGUILayout.Space(2);
                 EditorGUILayout.BeginHorizontal();
-                if (NaToonEditorUI.DrawAccentButton($"一键自动修复全部 {fixable} 项", NaToonEditorUI.AccentWarn, 23f))
+                if (fixable > 0 && NaToonEditorUI.DrawAccentButton($"一键自动修复全部 {fixable} 项", NaToonEditorUI.AccentWarn, 23f))
                 {
                     NaToonAvatarHealthCheck.ApplyAllAutoFixes(_targetAvatar, rpt, hairMats);
                     _healthCacheDirty = true;
                     SceneView.RepaintAll();
-                    _statusNotice = $"已自动修复 {fixable} 项配置，保存场景即可上传。";
+                    _statusNotice = manualWarnings > 0
+                        ? $"已自动修复 {fixable} 项；另有 {manualWarnings} 项队列与深度冲突需手动处理。"
+                        : $"已自动修复 {fixable} 项配置，保存场景即可上传。";
                 }
                 if (GUILayout.Button("重新检测", GUILayout.Width(68f), GUILayout.Height(23f)))
                 {

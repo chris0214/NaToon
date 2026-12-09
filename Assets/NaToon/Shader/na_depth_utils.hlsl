@@ -86,6 +86,9 @@ float naGetShadowExclusionWeight(float2 uvMain)
         return saturate(w);
     #elif defined(LIL_LITE) && !defined(LIL_OUTLINE)
         return _UseShadow ? 1.0 : 0.0;
+    #elif !defined(LIL_FEATURE_SHADOW) && !defined(LIL_LITE) && !defined(LIL_GEM) && !defined(LIL_OUTLINE)
+        // lilToon's build optimizer only strips LIL_FEATURE_SHADOW when _UseShadow == 0 across all avatar materials & clips!
+        return 0.0;
     #else
         return 1.0;
     #endif
@@ -101,6 +104,61 @@ float naShapeMultiLightFalloff(float rawDistAtten, float focus)
     float shaped = pow(saturate(d), lerp(1.0, 2.05, f)) * lerp(1.0, 1.32, f);
     return (d > 1.0) ? (d * lerp(1.0, 1.32, f)) : shaped;
 }
+
+//------------------------------------------------------------------------------------------------------------------------------
+// Single Source of Truth for Stock lilToon Smoothness & Metallic Map Sampling (Editor & Build-Optimized Parity!)
+// When lilToon's build optimizer strips LIL_FEATURE_REFLECTION (because stock _UseReflection == 0), lil_common_input_base.hlsl
+// omits _Smoothness, _Metallic, _SmoothnessTex_ST, and _MetallicGlossMap_ST even while ShaderLab Properties still bind them.
+// Re-declaring those exact uniforms here guarantees 100% identical Editor-vs-Build results across MatCap, GGX, IBL, and LTCGI.
+//------------------------------------------------------------------------------------------------------------------------------
+#if defined(LIL_BRP) && (defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_PASS_FORWARDADD)) && !defined(LIL_LITE) && !defined(LIL_OUTLINE)
+    #if !defined(LIL_MULTI)
+        #if !defined(LIL_FEATURE_REFLECTION)
+            float4 _MetallicGlossMap_ST;
+            float  _Metallic;
+        #endif
+        #if !defined(LIL_FEATURE_REFLECTION) && !defined(LIL_REFRACTION_BLUR2)
+            float4 _SmoothnessTex_ST;
+        #endif
+        #if !defined(LIL_FEATURE_REFLECTION) && !defined(LIL_GEM) && !defined(LIL_REFRACTION_BLUR2)
+            float  _Smoothness;
+        #endif
+    #else
+        #if !defined(LIL_MULTI_INPUTS_REFLECTION)
+            float4 _MetallicGlossMap_ST;
+            float  _Metallic;
+        #endif
+        #if !defined(LIL_MULTI_INPUTS_REFLECTION) && !defined(LIL_REFRACTION_BLUR2)
+            float4 _SmoothnessTex_ST;
+        #endif
+        #if !defined(LIL_MULTI_INPUTS_REFLECTION) && !defined(LIL_GEM) && !defined(LIL_REFRACTION_BLUR2)
+            float  _Smoothness;
+        #endif
+    #endif
+
+float naSampleLilSmoothness(float2 uvMain)
+{
+    #if defined(LIL_FEATURE_SmoothnessTex)
+        float mapSmooth = saturate(LIL_SAMPLE_2D_ST(_SmoothnessTex, sampler_MainTex, uvMain).r);
+    #else
+        float mapSmooth = 1.0; // Unassigned _SmoothnessTex defaults to "white" in ShaderLab Properties
+    #endif
+    return saturate(mapSmooth * saturate(_Smoothness));
+}
+
+// When fallbackIfZero >= 0 and _Metallic <= 0.001, uses fallbackIfZero (artist ergonomics for MatCap / IBL);
+// when fallbackIfZero < 0, multiplies strictly by saturate(_Metallic) (LTCGI dielectric/metal separation).
+float naSampleLilMetallic(float2 uvMain, float fallbackIfZero)
+{
+    #if defined(LIL_FEATURE_MetallicGlossMap)
+        float mapMetal = saturate(LIL_SAMPLE_2D_ST(_MetallicGlossMap, sampler_MainTex, uvMain).r);
+    #else
+        float mapMetal = 1.0; // Unassigned _MetallicGlossMap defaults to "white" in ShaderLab Properties
+    #endif
+    float scale = (fallbackIfZero >= 0.0 && _Metallic <= 0.001) ? saturate(fallbackIfZero) : saturate(_Metallic);
+    return saturate(mapMetal * scale);
+}
+#endif
 
 // Shared Unity BRP 4 Non-Important Vertex Point Lights unpacker (single source of truth across Multi-Light, Hair, Sheen, Outline & SSCS)
 #if defined(LIL_BRP)

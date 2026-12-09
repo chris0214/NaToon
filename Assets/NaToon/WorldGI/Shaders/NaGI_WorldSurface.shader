@@ -60,6 +60,8 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 UNITY_SHADOW_COORDS(3)
                 #if defined(LIGHTMAP_ON)
                     float2 uvLM : TEXCOORD4;
+                #else
+                    float3 vertexLight : TEXCOORD4;
                 #endif
                 UNITY_FOG_COORDS(5)
                 UNITY_VERTEX_OUTPUT_STEREO
@@ -77,6 +79,14 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
                 #if defined(LIGHTMAP_ON)
                     o.uvLM = v.uv1.xy * unity_LightmapST.xy + unity_LightmapST.zw;
+                #else
+                    o.vertexLight = float3(0.0, 0.0, 0.0);
+                    #if defined(VERTEXLIGHT_ON)
+                        o.vertexLight = Shade4PointLights(
+                            unity_4LightPosX0, unity_4LightPosY0, unity_4LightPosZ0,
+                            unity_LightColor[0].rgb, unity_LightColor[1].rgb, unity_LightColor[2].rgb, unity_LightColor[3].rgb,
+                            unity_4LightAtten0, o.worldPos, o.worldNormal);
+                    #endif
                 #endif
                 UNITY_TRANSFER_SHADOW(o, v.uv1);
                 UNITY_TRANSFER_FOG(o, o.pos);
@@ -118,7 +128,7 @@ Shader "NaToon/World/NaGI World Surface (Capsule AO + Bounce)"
                         float3 totalIrradiance = bakedLm + _LightColor0.rgb * ndotl;
                     #endif
                 #else
-                    float3 ambient = ShadeSH9(float4(N, 1.0));
+                    float3 ambient = ShadeSH9(float4(N, 1.0)) + max(i.vertexLight, 0.0);
                     float3 totalIrradiance = ambient + _LightColor0.rgb * ndotl;
                 #endif
                 float3 lit = albedo.rgb * totalIrradiance;

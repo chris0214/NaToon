@@ -212,7 +212,7 @@ namespace lilToon
         /// <summary>
         /// Deferred Health-Check safe animation remap:
         /// Reuses the avatar's EXISTING tuned NaToon materials (matched via NaToonSourceGuid tag, 8-char GUID suffix,
-        /// or unambiguous clean name) WITHOUT modifying a single property or GUID on any already-converted material.
+        /// or verified 8-hex source tag) WITHOUT modifying a single property or GUID on any already-converted material.
         /// Only stock lilToon materials referenced exclusively by animations (not yet converted) are newly converted.
         /// </summary>
         public static NaToonConversionReport RemapRevertingSwapAnimationsOnly(GameObject root, string targetFolder = null)
@@ -225,12 +225,8 @@ namespace lilToon
             report.OutputFolder = folder;
             NaToonAvatarTool.EnsureAssetFolder(folder);
 
-            var existingByFullGuid  = new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
-            var existingByShortTag  = new Dictionary<string, Material>(StringComparer.OrdinalIgnoreCase);
-            var existingByCleanName = new Dictionary<string, List<Material>>(StringComparer.OrdinalIgnoreCase);
-            var usedAssetPaths      = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            IndexExistingAvatarMaterials(root, folder, existingByFullGuid, existingByShortTag, existingByCleanName, usedAssetPaths);
+            var materialIndex = new NaToonMaterialIndex();
+            materialIndex.IndexAvatarAndFolder(root, folder);
 
             var slots = CollectAvatarControllerSlots(root);
             var visitedClips = new HashSet<AnimationClip>();
@@ -256,11 +252,11 @@ namespace lilToon
                             if (!matMap.TryGetValue(stockMat, out Material targetNaMat))
                             {
                                 targetNaMat = MatchExistingOrConvertStockMaterial(
-                                    stockMat, folder, existingByFullGuid, existingByShortTag, existingByCleanName,
-                                    matMap, usedAssetPaths, skippedSet, report);
+                                    stockMat, folder, materialIndex, matMap, skippedSet, report);
                                 if (targetNaMat != null && targetNaMat != stockMat)
                                 {
                                     matMap[stockMat] = targetNaMat;
+                                    materialIndex.IndexMaterial(targetNaMat);
                                 }
                             }
 
@@ -303,14 +299,15 @@ namespace lilToon
             var slots = CollectAvatarControllerSlots(root);
             if (slots.Count == 0) return 0;
 
-            // Convert any animation-only unmounted stock lilToon materials on-demand right when remap is approved.
+            // Convert any animation-only unmounted stock lilToon materials on-demand right when remap is approved,
+            // indexing existing avatar/folder NaToon materials FIRST so tuned materials are reused instead of duplicated/overwritten!
             if (report != null && !string.IsNullOrEmpty(report.OutputFolder))
             {
-                var usedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var materialIndex = new NaToonMaterialIndex();
+                materialIndex.IndexAvatarAndFolder(root, report.OutputFolder);
                 foreach (var kv in matMap)
                 {
-                    string p = kv.Value != null ? AssetDatabase.GetAssetPath(kv.Value)?.Replace('\\', '/') : null;
-                    if (!string.IsNullOrEmpty(p)) usedPaths.Add(p);
+                    materialIndex.IndexMaterial(kv.Value);
                 }
                 var skippedSet = new HashSet<Material>();
                 var visitedForConvert = new HashSet<AnimationClip>();
@@ -329,9 +326,13 @@ namespace lilToon
                             {
                                 if (k.value is Material refMat && !matMap.ContainsKey(refMat) && IsConvertibleStockLilToonMaterial(refMat))
                                 {
-                                    NaToonAvatarTool.ConvertSingleMaterialIfSupported(
-                                        refMat, report.OutputFolder, highQuality: true, cloneMaterials: true, faceStencilRef: 86,
-                                        matMap, usedPaths, skippedSet, report);
+                                    Material resolved = MatchExistingOrConvertStockMaterial(
+                                        refMat, report.OutputFolder, materialIndex, matMap, skippedSet, report);
+                                    if (resolved != null && resolved != refMat)
+                                    {
+                                        matMap[refMat] = resolved;
+                                        materialIndex.IndexMaterial(resolved);
+                                    }
                                 }
                             }
                         }
@@ -340,6 +341,18 @@ namespace lilToon
             }
 
             if (matMap.Count == 0) return 0;
+
+            // Snapshot current renderer materials before AssetDatabase.CopyAsset / AnimatorController reimport:
+            // Unity's AssetDatabase.CopyAsset can flush & reimport a dirty AnimatorController still bound to an
+            // active Prefab instance, causing Unity's Animator rebind to silently revert material-swap slots!
+            var preRemapRendererMats = new List<(Renderer renderer, Material[] mats)>();
+            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null) continue;
+                var cur = r.sharedMaterials;
+                if (cur != null && cur.Length > 0)
+                    preRemapRendererMats.Add((r, (Material[])cur.Clone()));
+            }
 
             string normAnimFolder = animSaveFolder.Replace('\\', '/').TrimEnd('/');
             string clipsFolder = normAnimFolder + "/Clips";
@@ -369,6 +382,25 @@ namespace lilToon
                 BindControllerToSlot(slot, replacementCtrl);
             }
 
+            // Restore any renderer material slot silently reverted by Unity's AnimatorController reimport during CopyAsset
+            foreach (var entry in preRemapRendererMats)
+            {
+                if (entry.renderer == null) continue;
+                var now = entry.renderer.sharedMaterials;
+                if (now == null || now.Length != entry.mats.Length) continue;
+                bool drifted = false;
+                for (int i = 0; i < now.Length; i++)
+                {
+                    if (now[i] != entry.mats[i]) { drifted = true; break; }
+                }
+                if (drifted)
+                {
+                    entry.renderer.sharedMaterials = entry.mats;
+                    EditorUtility.SetDirty(entry.renderer);
+                    PrefabUtility.RecordPrefabInstancePropertyModifications(entry.renderer);
+                }
+            }
+
             if (report != null)
             {
                 report.RemappedAnimationClipCount = remappedClipCache.Count;
@@ -381,14 +413,7 @@ namespace lilToon
         // Focused Internal Helpers
         //----------------------------------------------------------------------------------------------------------------------
         private static bool IsConvertibleStockLilToonMaterial(Material m)
-        {
-            if (m == null || m.shader == null) return false;
-            string sName = m.shader.name;
-            return sName.Contains("lilToon") &&
-                   !sName.Contains("NaToon") &&
-                   !sName.Contains("FakeShadow") &&
-                   !NaToonAvatarTool.IsUnsupportedSpecialLilToonShader(m.shader);
-        }
+            => NaToonMaterialOwnership.ClassifySourceMaterial(m) == NaToonMaterialEligibility.ConvertibleLilToon;
 
         private static IEnumerable<EditorCurveBinding> EnumerateMaterialCurveBindings(AnimationClip clip)
         {
@@ -404,104 +429,30 @@ namespace lilToon
             }
         }
 
-        private static void IndexExistingAvatarMaterials(
-            GameObject root,
-            string folder,
-            Dictionary<string, Material> existingByFullGuid,
-            Dictionary<string, Material> existingByShortTag,
-            Dictionary<string, List<Material>> existingByCleanName,
-            HashSet<string> usedAssetPaths)
-        {
-            void IndexOne(Material m)
-            {
-                if (m == null || m.shader == null || !m.shader.name.Contains("NaToon")) return;
-                string p = AssetDatabase.GetAssetPath(m)?.Replace('\\', '/') ?? "";
-                if (!string.IsNullOrEmpty(p)) usedAssetPaths.Add(p);
-
-                string taggedGuid = m.GetTag(NaToonAvatarTool.SourceGuidTagKey, false, "");
-                if (!string.IsNullOrEmpty(taggedGuid) && !existingByFullGuid.ContainsKey(taggedGuid))
-                {
-                    existingByFullGuid[taggedGuid] = m;
-                }
-
-                string stem = !string.IsNullOrEmpty(p) ? Path.GetFileNameWithoutExtension(p) : m.name;
-                if (!stem.EndsWith("_NaToon", StringComparison.OrdinalIgnoreCase)) return;
-
-                string beforeSuffix = stem.Substring(0, stem.Length - "_NaToon".Length);
-                if (beforeSuffix.Length > 9 && beforeSuffix[beforeSuffix.Length - 9] == '_')
-                {
-                    string maybeHex = beforeSuffix.Substring(beforeSuffix.Length - 8);
-                    if (IsHexString(maybeHex))
-                    {
-                        if (!existingByShortTag.ContainsKey(maybeHex)) existingByShortTag[maybeHex] = m;
-                        beforeSuffix = beforeSuffix.Substring(0, beforeSuffix.Length - 9);
-                    }
-                }
-
-                string cleanKey = m.GetTag(NaToonAvatarTool.SourceNameTagKey, false, "");
-                if (string.IsNullOrEmpty(cleanKey)) cleanKey = beforeSuffix;
-                if (!string.IsNullOrEmpty(cleanKey))
-                {
-                    if (!existingByCleanName.TryGetValue(cleanKey, out var list))
-                    {
-                        list = new List<Material>();
-                        existingByCleanName[cleanKey] = list;
-                    }
-                    if (!list.Contains(m)) list.Add(m);
-                }
-            }
-
-            foreach (var r in root.GetComponentsInChildren<Renderer>(true))
-            {
-                if (r == null) continue;
-                foreach (var m in r.sharedMaterials) IndexOne(m);
-            }
-            if (AssetDatabase.IsValidFolder(folder))
-            {
-                foreach (string guid in AssetDatabase.FindAssets("t:Material", new[] { folder }))
-                {
-                    string mp = AssetDatabase.GUIDToAssetPath(guid);
-                    if (!string.IsNullOrEmpty(mp)) IndexOne(AssetDatabase.LoadAssetAtPath<Material>(mp));
-                }
-            }
-        }
-
-        private static bool IsHexString(string s)
-        {
-            for (int i = 0; i < s.Length; i++)
-            {
-                char c = s[i];
-                bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-                if (!hex) return false;
-            }
-            return s.Length > 0;
-        }
-
         private static Material MatchExistingOrConvertStockMaterial(
             Material stockMat,
             string folder,
-            Dictionary<string, Material> existingByFullGuid,
-            Dictionary<string, Material> existingByShortTag,
-            Dictionary<string, List<Material>> existingByCleanName,
+            NaToonMaterialIndex materialIndex,
             Dictionary<Material, Material> matMap,
-            HashSet<string> usedAssetPaths,
             HashSet<Material> skippedSet,
             NaToonConversionReport report)
         {
-            string sKey = NaToonAvatarTool.ComputeSourceAssetKey(stockMat);
-            string sTag = NaToonAvatarTool.ComputeShortSourceTag(stockMat, stockMat.name);
+            NaToonMaterialEligibility eligibility = NaToonMaterialOwnership.ClassifySourceMaterial(stockMat);
+            if (eligibility == NaToonMaterialEligibility.AlreadyNaToon) return stockMat;
+            if (eligibility == NaToonMaterialEligibility.UnsupportedSpecial || eligibility == NaToonMaterialEligibility.NonLilToon)
+                return null;
 
-            if (!string.IsNullOrEmpty(sKey) && existingByFullGuid.TryGetValue(sKey, out Material byGuid))
-                return byGuid;
-            if (!string.IsNullOrEmpty(sTag) && existingByShortTag.TryGetValue(sTag, out Material byTag))
-                return byTag;
-            if (existingByCleanName.TryGetValue(NaToonAvatarTool.SanitizeAssetName(stockMat.name), out var nameMatches) && nameMatches.Count == 1)
-                return nameMatches[0];
+            if (eligibility == NaToonMaterialEligibility.ConvertibleLilToon &&
+                materialIndex.TryFindProvenMatch(stockMat, out Material provenMatch) &&
+                provenMatch != null)
+            {
+                return provenMatch;
+            }
 
-            // Only stock materials absent from the avatar's renderers (e.g. hidden swap socks/outfits) are newly converted!
+            // No proven existing clone (including untagged legacy same-name files) -> create a dedicated clone safely!
             return NaToonAvatarTool.ConvertSingleMaterialIfSupported(
                 stockMat, folder, highQuality: true, cloneMaterials: true, faceStencilRef: 86,
-                matMap, usedAssetPaths, skippedSet, report);
+                matMap, materialIndex.UsedAssetPaths, skippedSet, report);
         }
 
         private static Dictionary<AnimationClip, AnimationClip> CloneAffectedAnimationClips(
@@ -658,28 +609,14 @@ namespace lilToon
             bool inPlaceRemappedCtrl = string.Equals(normSrcCtrlPath, dstCtrlPath.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
             if (!inPlaceRemappedCtrl)
             {
+                AssetDatabase.SaveAssetIfDirty(baseAC);
                 if (AssetDatabase.LoadAssetAtPath<AnimatorController>(dstCtrlPath) != null)
                 {
-                    // Overwrite controller bytes in place while keeping .meta intact so its Unity GUID is NEVER destroyed!
-                    string srcAbs = Path.GetFullPath(srcCtrlPath);
-                    string dstAbs = Path.GetFullPath(dstCtrlPath);
-                    if (File.Exists(srcAbs) && File.Exists(dstAbs))
+                    // Always preserve destination .meta / GUID (including when srcCtrlPath lives in Packages/ / Library/PackageCache!).
+                    if (!OverwriteControllerPreservingGuid(srcCtrlPath, dstCtrlPath, normAnimFolder))
                     {
-                        FileAttributes dstAttr = File.GetAttributes(dstAbs);
-                        if ((dstAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, dstAttr & ~FileAttributes.ReadOnly);
-                        File.Copy(srcAbs, dstAbs, overwrite: true);
-                        FileAttributes copiedAttr = File.GetAttributes(dstAbs);
-                        if ((copiedAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, copiedAttr & ~FileAttributes.ReadOnly);
-                        AssetDatabase.ImportAsset(dstCtrlPath, ImportAssetOptions.ForceUpdate);
-                    }
-                    else
-                    {
-                        AssetDatabase.DeleteAsset(dstCtrlPath);
-                        if (!AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath))
-                        {
-                            Debug.LogError($"[NaToon] 复制 AnimatorController 失败：{srcCtrlPath} -> {dstCtrlPath}");
-                            return null;
-                        }
+                        Debug.LogError($"[NaToon] 无损更新 AnimatorController 失败（已保留原目标资产）：{srcCtrlPath} -> {dstCtrlPath}");
+                        return null;
                     }
                 }
                 else if (!AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath))
@@ -717,6 +654,47 @@ namespace lilToon
 
             EditorUtility.SetDirty(dstAC);
             return dstAC;
+        }
+
+        internal static bool OverwriteControllerPreservingGuid(string srcCtrlPath, string dstCtrlPath, string normAnimFolder)
+        {
+            string dstAbs = Path.GetFullPath(dstCtrlPath);
+            if (!File.Exists(dstAbs)) return false;
+
+            // Copy via AssetDatabase.CopyAsset into a sibling staging asset so Unity natively resolves Packages/ (PackageCache),
+            // embedded packages, and Assets/ paths, then swap raw bytes in place without EVER deleting dstCtrlPath or its .meta!
+            string tempPath = AssetDatabase.GenerateUniqueAssetPath($"{normAnimFolder}/__NaToonStageCtrl.controller");
+            if (!AssetDatabase.CopyAsset(srcCtrlPath, tempPath))
+            {
+                return false;
+            }
+
+            try
+            {
+                string tempAbs = Path.GetFullPath(tempPath);
+                if (!File.Exists(tempAbs)) return false;
+
+                FileAttributes dstAttr = File.GetAttributes(dstAbs);
+                if ((dstAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, dstAttr & ~FileAttributes.ReadOnly);
+                File.Copy(tempAbs, dstAbs, overwrite: true);
+                FileAttributes copiedAttr = File.GetAttributes(dstAbs);
+                if ((copiedAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, copiedAttr & ~FileAttributes.ReadOnly);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError($"[NaToon] 覆盖控制器文件字节失败：{ex.Message}");
+                return false;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempPath) && AssetDatabase.LoadMainAssetAtPath(tempPath) != null)
+                {
+                    AssetDatabase.DeleteAsset(tempPath);
+                }
+            }
+
+            AssetDatabase.ImportAsset(dstCtrlPath, ImportAssetOptions.ForceUpdate);
+            return true;
         }
 
         private static void ReplaceClipsInStateMachine(
@@ -874,6 +852,7 @@ namespace lilToon
                 Undo.RecordObject(slot.AnimatorComp, "Bind Remapped NaToon Animator");
                 slot.AnimatorComp.runtimeAnimatorController = replacementCtrl;
                 EditorUtility.SetDirty(slot.AnimatorComp);
+                PrefabUtility.RecordPrefabInstancePropertyModifications(slot.AnimatorComp);
             }
             else if (slot.DescriptorComp != null && !string.IsNullOrEmpty(slot.SinglePropName))
             {

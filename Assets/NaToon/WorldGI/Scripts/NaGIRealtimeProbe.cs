@@ -38,6 +38,7 @@ namespace NaToon.WorldGI
         public GameObject hideDuringCapture;
 
         private Camera _probeCam;
+        private GameObject _ownedProbeCamObj;
         private RenderTexture _probeCube;
         private RenderTexture _shRT0;
         private RenderTexture _shRT1;
@@ -406,12 +407,12 @@ namespace NaToon.WorldGI
 
             if (_probeCam == null)
             {
-                Transform existing = transform.Find("__NaGI_ProbeCam");
-                GameObject camObj = existing != null ? existing.gameObject : new GameObject("__NaGI_ProbeCam");
+                // Always create an exclusively owned hidden camera object instead of hijacking any author-created child by name!
+                GameObject camObj = new GameObject("__NaGI_ProbeCam_Internal");
                 camObj.hideFlags = HideFlags.HideAndDontSave;
                 camObj.transform.SetParent(transform, false);
-                _probeCam = camObj.GetComponent<Camera>();
-                if (_probeCam == null) _probeCam = camObj.AddComponent<Camera>();
+                _ownedProbeCamObj = camObj;
+                _probeCam = camObj.AddComponent<Camera>();
                 _probeCam.enabled = false;
                 _probeCam.allowHDR = true;
                 _probeCam.allowMSAA = false;
@@ -451,7 +452,8 @@ namespace NaToon.WorldGI
             if (_shRT0 != null)     { _shRT0.Release();     DestroySafe(_shRT0);     _shRT0 = null; }
             if (_shRT1 != null)     { _shRT1.Release();     DestroySafe(_shRT1);     _shRT1 = null; }
             if (_integratorMat != null) { DestroySafe(_integratorMat); _integratorMat = null; }
-            if (!s_AppQuitting && _probeCam != null) { DestroySafe(_probeCam.gameObject); }
+            if (!s_AppQuitting && _ownedProbeCamObj != null) { DestroySafe(_ownedProbeCamObj); }
+            _ownedProbeCamObj = null;
             _probeCam = null;
             _cachedHideTarget = null;
             _cachedHideRenderers = null;
