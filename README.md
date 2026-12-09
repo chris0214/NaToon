@@ -4,6 +4,8 @@
 
 NaToon 作为独立扩展存放于 `Assets/NaToon/`，不改动原版 `lilToon`，兼容通过 VCC（`Packages/jp.lilxyzw.liltoon`）或 `.unitypackage`（`Assets/lilToon`）安装的 `lilToon`。
 
+使用了Fable5.2协助进行Debug.
+
 ## 主要功能
 
 - **实时多光源**：支持「实体受影」与「无影立体通透（含逆光透射）」两种模式，内置 4 盏非重要点光源逐像素补光与防过曝限制。
