@@ -595,7 +595,6 @@ namespace lilToon
             SetF(mat, "_NaAddLightVertexPerPixel", 1f);
             SetF(mat, "_NaAddLightLimit", 0.95f);
             SetF(mat, "_NaAddLightFaceSoft", isFace ? 0.78f : (isSkin ? 0.35f : 0.0f));
-            SetF(mat, "_NaAddLightShadowStr", isFace ? 0.35f : (isSkin ? 0.80f : 0.92f));
             SetF(mat, "_NaAddLightSSS", isFace ? 0.65f : (isSkin ? 0.55f : 0.0f));
             SetC(mat, "_NaAddLightSSSColor", new Color(1.0f, 0.34f, 0.22f, 1.0f));
             SetF(mat, "_NaAddLightSpecScale", 1.25f);
@@ -614,11 +613,9 @@ namespace lilToon
             SetF(mat, "_NaHairShadowUpClamp", 0.65f);
 
             // Decoupled Self/Cast-Shadow v4.0 (Sigmoid Clarity, Warm Terminator SSS, Anti-Mud Purify & 10-step SSCS)
-            SetF(mat, "_NaCastShadowRecv", isFace ? 0.25f : (isSkin ? 0.72f : 0.85f));
+            SetCastShadowDefaults(mat, isFace, isSkin);
             SetC(mat, "_NaCastShadowTint", new Color(0.58f, 0.59f, 0.68f, 1.0f));
-            SetF(mat, "_NaCastShadowFaceSoft", isFace ? 0.85f : (isSkin ? 0.20f : 0.0f));
             SetF(mat, "_NaCastShadowSharpness", isFace ? 0.22f : 0.44f);
-            SetF(mat, "_NaCastShadowEdgeSSS", isFace ? 0.28f : (isSkin ? 0.62f : 0.45f));
             SetC(mat, "_NaCastShadowEdgeColor", new Color(1.0f, 0.42f, 0.28f, 1.0f));
             SetF(mat, "_NaCastShadowSatPurify", 0.48f);
             SetF(mat, "_NaSSCSViewBias", isFace ? 0.25f : 0.40f);
@@ -630,6 +627,23 @@ namespace lilToon
                 SetF(mat, "_NaUseGTTonemap", enableGTTonemapOverride.Value ? 1f : 0f);
             }
 
+            EditorUtility.SetDirty(mat);
+        }
+
+        private static void SetCastShadowDefaults(Material mat, bool isFace, bool isSkin)
+        {
+            SetF(mat, "_NaCastShadowRecv", isFace ? 0.60f : (isSkin ? 0.72f : 0.85f));
+            SetF(mat, "_NaCastShadowFaceSoft", isFace ? 0.75f : (isSkin ? 0.20f : 0f));
+            SetF(mat, "_NaCastShadowFaceWarmth", isFace ? 0.45f : (isSkin ? 0.25f : 0f));
+            SetF(mat, "_NaCastShadowEdgeSSS", isFace ? 0.10f : (isSkin ? 0.62f : 0.45f));
+            SetF(mat, "_NaAddLightShadowStr", isFace ? 0.60f : (isSkin ? 0.80f : 0.92f));
+        }
+
+        public static void ApplyFaceNaturalShadowDefaults(Material mat, bool recordUndo = true)
+        {
+            if (mat == null || !mat.HasProperty("_NaCastShadowRecv")) return;
+            if (recordUndo) Undo.RecordObject(mat, "Apply Face Cast Shadow Defaults");
+            SetCastShadowDefaults(mat, isFace: true, isSkin: false);
             EditorUtility.SetDirty(mat);
         }
 
@@ -687,6 +701,7 @@ namespace lilToon
             if (recordUndo) Undo.RecordObject(m, "Disable All NaToon Features");
             SetF(m, "_NaSoftShadowMode", 0f);
             SetF(m, "_NaCastShadowRecv", 0f);
+            SetF(m, "_NaCastShadowFaceWarmth", 0f);
             SetF(m, "_NaUseSSCS", 0f);
             SetF(m, "_NaUseSSRim", 0f);
             SetF(m, "_NaUseHairShadow", 0f);

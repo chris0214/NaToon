@@ -594,8 +594,13 @@ namespace lilToon
                 DrawSyncedSlider("多灯防爆白上限", bodyRef, activeMats, "_NaAddLightLimit", 0.2f, 3.0f, 1.45f, "Edit AddLight Limit");
                 if (faceMats.Count > 0)
                     DrawSyncedSlider("脸部点光防颊纹柔化", faceMats[0], faceMats, "_NaAddLightFaceSoft", 0f, 1f, 0.75f, "Edit Face AddLight Soft");
-                if (!isTrans)
-                    DrawSyncedSlider("局部光投射阴影强度", bodyRef, activeMats, "_NaAddLightShadowStr", 0f, 1f, 0.85f, "Edit AddLight ShadowStr");
+                var solidMats = mlEnabledMats.Where(m => GetF(m, "_NaAddLightMode", 0f) <= 0.5f).ToList();
+                var solidNonFace = solidMats.Where(m => !faceMats.Contains(m)).ToList();
+                var solidFace = solidMats.Where(faceMats.Contains).ToList();
+                if (solidNonFace.Count > 0)
+                    DrawSyncedSlider("身体/服装局部光投影强度", solidNonFace[0], solidNonFace, "_NaAddLightShadowStr", 0f, 1f, 0.92f, "Edit Body AddLight ShadowStr");
+                if (solidFace.Count > 0)
+                    DrawSyncedSlider("脸部局部光投影强度", solidFace[0], solidFace, "_NaAddLightShadowStr", 0f, 1f, 0.60f, "Edit Face AddLight ShadowStr");
 
                 var organicMats = activeMats.Where(m =>
                 {
@@ -801,8 +806,18 @@ namespace lilToon
                 DrawSyncedSlider("身体/服装投影接收强度", nonFace[0], nonFace, "_NaCastShadowRecv", 0f, 1.5f, 0.85f, "Edit Body CastShadow Recv");
             if (faceMats.Count > 0)
             {
-                DrawSyncedSlider("脸部投影接收 (低值防鼻影)", faceMats[0], faceMats, "_NaCastShadowRecv", 0f, 1.5f, 0.25f, "Edit Face CastShadow Recv");
-                DrawSyncedSlider("脸部防丑鼻影保护", faceMats[0], faceMats, "_NaCastShadowFaceSoft", 0f, 1f, 0.85f, "Edit Face NoseProtect");
+                DrawSyncedSlider("脸部主光投影接收 (自然融景 0.60)", faceMats[0], faceMats, "_NaCastShadowRecv", 0f, 1.5f, 0.60f, "Edit Face CastShadow Recv");
+                DrawSyncedSlider("脸部防丑鼻影保护 (柔边/抑红边)", faceMats[0], faceMats, "_NaCastShadowFaceSoft", 0f, 1f, 0.75f, "Edit Face NoseProtect");
+                DrawSyncedSlider("脸部主光投影暖色保护 (防发灰)", faceMats[0], faceMats, "_NaCastShadowFaceWarmth", 0f, 1f, 0.45f, "Edit Face CastShadow Warmth");
+                if (GUILayout.Button("应用脸部自然融景推荐值 (仅更新脸部阴影 5 项)"))
+                {
+                    Undo.IncrementCurrentGroup();
+                    int undoGroup = Undo.GetCurrentGroup();
+                    foreach (var mat in faceMats)
+                        NaToonStylePresets.ApplyFaceNaturalShadowDefaults(mat, recordUndo: true);
+                    Undo.CollapseUndoOperations(undoGroup);
+                    SceneView.RepaintAll();
+                }
             }
             DrawSyncedColor("投射阴影染色色调", bodyRef, activeMats, "_NaCastShadowTint", new Color(0.58f, 0.59f, 0.68f, 1f), false, "Edit CastShadow Tint");
             DrawSyncedSlider("投射阴影清晰度 (0柔/1清晰)", bodyRef, activeMats, "_NaCastShadowSharpness", 0f, 1f, 0.42f, "Edit CastShadow Sharpness");

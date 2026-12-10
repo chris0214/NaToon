@@ -1,7 +1,7 @@
 {
   "name": "com.natoon.shader",
   "displayName": "NaToon",
-  "version": "4.3.0",
+  "version": "4.3.1",
   "unity": "2022.3",
   "description": "Anime cel-shading, dual-mode real-time multi-light, UV7 hair angel ring, soft shadow & VRC Light Volumes v3 enhancement suite built on lilToon for VRChat (Built-in RP).",
   "author": {

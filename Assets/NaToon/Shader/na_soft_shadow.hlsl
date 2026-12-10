@@ -41,6 +41,11 @@ float naReshapeCastShadow(float rawAtten, float sharpness)
     return lerp(s, saturate(sig), k);
 }
 
+float naGetCastShadowFaceSoft()
+{
+    return naIsFinite1(_NaCastShadowFaceSoft) ? saturate(_NaCastShadowFaceSoft) : 0.0;
+}
+
 #if defined(LIL_BRP)
 
 // Dynamic non-lightmapped objects in Distance Shadowmask (e.g., Queue 3000 Transparent hair/clothes/outlines with LPPV,
@@ -571,6 +576,80 @@ float3 naResolveCastShadowBaseTint(float mono, float giActive, float3 envCol)
     return baseTint;
 }
 
+#if defined(LIL_BRP)
+#if defined(UNITY_COLORSPACE_GAMMA)
+float naCastShadowGammaToLinear(float c)
+{
+    // Match Unity's exact conversion, with explicit nonnegative pow bases for the D3D11 compiler.
+    if (c <= 0.04045) return c / 12.92;
+    if (c < 1.0) return pow(abs((c + 0.055) / 1.055), 2.4);
+    return pow(abs(c), 2.2);
+}
+
+float naCastShadowLinearToGamma(float c)
+{
+    if (c <= 0.0) return 0.0;
+    if (c <= 0.0031308) return 12.92 * c;
+    if (c < 1.0) return 1.055 * pow(abs(c), 0.4166667) - 0.055;
+    return pow(abs(c), 0.45454545);
+}
+#endif
+
+float3 naApplyCastShadowFaceWarmth(float3 col, float mono, float shadowWeight)
+{
+    float weight = saturate(shadowWeight);
+    float faceWarm = naIsFinite1(_NaCastShadowFaceWarmth) ? saturate(_NaCastShadowFaceWarmth) * (1.0 - mono) : 0.0;
+    if (faceWarm <= 0.001 || weight <= 0.0 || !naIsFinite3(col) || any(col < 0.0))
+        return col;
+
+    float3 linearCol = col;
+    #if defined(UNITY_COLORSPACE_GAMMA)
+        linearCol = float3(naCastShadowGammaToLinear(col.r), naCastShadowGammaToLinear(col.g), naCastShadowGammaToLinear(col.b));
+        if (!naIsFinite3(linearCol))
+            return col;
+    #endif
+    float luma = dot(linearCol, NA_CAST_SHADOW_LUMA);
+    if (luma <= 1e-4)
+        return col;
+
+    float3 shifted = linearCol * float3(1.08, 0.94, 0.87);
+    float shiftedLuma = dot(shifted, NA_CAST_SHADOW_LUMA);
+    if (shiftedLuma <= 1e-4 || !naIsFinite1(shiftedLuma))
+        return col;
+    float3 delta = shifted * (luma / shiftedLuma) - linearCol;
+
+    // Shorten the whole color shift at the gamut boundary; clipping separate channels would change luminance.
+    float hiCap = max(max(linearCol.r, max(linearCol.g, linearCol.b)), 1.0);
+    float maxT = 1.0;
+    if (delta.r < -1e-5) maxT = min(maxT, linearCol.r / -delta.r);
+    else if (delta.r > 1e-5) maxT = min(maxT, (hiCap - linearCol.r) / delta.r);
+    if (delta.g < -1e-5) maxT = min(maxT, linearCol.g / -delta.g);
+    else if (delta.g > 1e-5) maxT = min(maxT, (hiCap - linearCol.g) / delta.g);
+    if (delta.b < -1e-5) maxT = min(maxT, linearCol.b / -delta.b);
+    else if (delta.b > 1e-5) maxT = min(maxT, (hiCap - linearCol.b) / delta.b);
+    float t = faceWarm * 0.85 * weight * saturate(maxT);
+    if (t <= 0.0)
+        return col;
+
+    float3 warmed = max(linearCol + delta * t, 0.0);
+    #if defined(UNITY_COLORSPACE_GAMMA)
+        return float3(naCastShadowLinearToGamma(warmed.r), naCastShadowLinearToGamma(warmed.g), naCastShadowLinearToGamma(warmed.b));
+    #else
+        return warmed;
+    #endif
+}
+
+float3 naBlendCastShadowFaceWarmth(float3 litCol, float3 shadowTarget, float mixAmt, float mono)
+{
+    #if defined(UNITY_COLORSPACE_GAMMA)
+        // Blend the original colors first: a gamma-space lerp of equal-luminance targets can change linear luminance.
+        return naApplyCastShadowFaceWarmth(lerp(litCol, shadowTarget, mixAmt), mono, mixAmt);
+    #else
+        return lerp(litCol, naApplyCastShadowFaceWarmth(shadowTarget, mono, 1.0), mixAmt);
+    #endif
+}
+#endif
+
 //------------------------------------------------------------------------------------------------------------------------------
 // Decoupled Cast/Self-Shadow Layering for ForwardBase:
 //   - Slope-scale grazing-angle anti-acne protection (eliminates raw shadowmap stair-stripes on grazing sleeves/cheeks)
@@ -620,8 +699,7 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float dirAlignGate = saturate(1.25 - distance(naSafeNormalize(fd.L, sunL), sunL) * 0.72);
         float sunPresence = directSunShare * lerp(0.35, 1.0, dirAlignGate);
 
-        float faceDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.90;
-        float effRecv = max(_NaCastShadowRecv, 0.0) * faceDamp * shadMaskW * stockRecvGate * sunPresence * unlitKeep;
+        float effRecv = max(_NaCastShadowRecv, 0.0) * shadMaskW * stockRecvGate * sunPresence * unlitKeep;
         if (effRecv <= 0.001)
         {
             return;
@@ -630,6 +708,8 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         // Slope-scale grazing anti-acne protection: on surfaces already turning away from the sun (NdotL <= 0),
         // Fusion Ramp already shades them cleanly, so soften shadowmap acne right at the grazing terminator!
         float grazingGuard = smoothstep(-0.14, 0.14, dot(N, sunL));
+        float faceSoft = naGetCastShadowFaceSoft();
+        float effSharpness = _NaCastShadowSharpness * (1.0 - faceSoft * 0.65);
 
         float rawAtten = saturate(softCastAtten);
         // Derive Sigmoid reshaping & coral SSS strictly from true spatial shadow edges (never from uniform LPPV probe occlusion!):
@@ -643,7 +723,7 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float edgeShapedAtten = 1.0;
         float spatialEdgeWeight = 0.0;
         #if defined(LIGHTMAP_ON)
-            shapedAtten = naReshapeCastShadow(rawAtten, _NaCastShadowSharpness);
+            shapedAtten = naReshapeCastShadow(rawAtten, effSharpness);
             edgeRawAtten = rawAtten;
             edgeShapedAtten = shapedAtten;
             spatialEdgeWeight = 1.0;
@@ -651,13 +731,13 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
             float safeRt = saturate(rtAtten);
             float safeBaked = saturate(bakedOcc);
             float safeFade = saturate(rtFade);
-            float shapedRt = naReshapeCastShadow(safeRt, _NaCastShadowSharpness);
+            float shapedRt = naReshapeCastShadow(safeRt, effSharpness);
             shapedAtten = saturate(UnityMixRealtimeAndBakedShadows(shapedRt, safeBaked, safeFade));
             edgeRawAtten = safeRt;
             edgeShapedAtten = shapedRt;
             spatialEdgeWeight = saturate(1.0 - safeFade) * safeBaked;
         #elif defined(SHADOWS_SCREEN)
-            shapedAtten = naReshapeCastShadow(rawAtten, _NaCastShadowSharpness);
+            shapedAtten = naReshapeCastShadow(rawAtten, effSharpness);
             edgeRawAtten = rawAtten;
             edgeShapedAtten = shapedAtten;
             spatialEdgeWeight = 1.0;
@@ -687,7 +767,7 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float3 tintedCol = clamp(baseTint * (targetLuma / baseLuma), 0.04, 1.0);
         float darkCrush = saturate(-_NaDarkShadowLift);
         float3 castTint = tintedCol * (1.0 - darkCrush * 0.90);
-        float3 shadowedCol = lerp(curCol, curCol * castTint, mixAmt);
+        float3 shadowedCol = naBlendCastShadowFaceWarmth(curCol, curCol * castTint, mixAmt, mono);
 
         // Cast-Shadow Terminator Warm Subsurface Scattering Red/Coral Edge:
         // Strictly derived from unmixed spatial edge (edgeRawAtten / edgeShapedAtten) & weighted by spatialEdgeWeight!
@@ -701,7 +781,7 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
                 // Bias slightly toward the shadow-entry side (edgeRawAtten ~ 0.35..0.62) for genuine light-bleed-into-shadow feel
                 float entryBias = smoothstep(0.06, 0.48, edgeRawAtten) * smoothstep(0.96, 0.48, edgeRawAtten) * 1.15;
                 float sssRibbon = saturate(max(shpPenumbra, max(rawPenumbra * 0.80, entryBias * 0.72))) * grazingGuard * litMask;
-                float faceEdgeDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.52;
+                float faceEdgeDamp = 1.0 - faceSoft * 0.72;
                 float3 edgeCol = naIsFinite3(_NaCastShadowEdgeColor.rgb) ? max(_NaCastShadowEdgeColor.rgb, 0.0) : float3(1.0, 0.42, 0.28);
                 edgeCol = lerp(edgeCol, lilGray(edgeCol).xxx, mono);
                 float ribbonWeight = saturate(sssRibbon * edgeStr * saturate(effRecv) * faceEdgeDamp * edgeSunGate * 0.72);

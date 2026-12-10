@@ -82,8 +82,7 @@ void naApplyColoredOutline(inout lilFragData fd, NaVRCLVCache lvCache)
                     float3 safeTotalLight = naIsFinite3(fd.lightColor) ? max(fd.lightColor, 0.0) : float3(0.05, 0.05, 0.05);
                     float totalLightPeak = max(max(safeTotalLight.r, max(safeTotalLight.g, safeTotalLight.b)), 1e-4);
                     float directSunShare = saturate(dirSunPeak / totalLightPeak);
-                    float faceDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.90;
-                    float olShadowGate = saturate(max(_NaCastShadowRecv, 0.0) * faceDamp * stockRecvGate * directSunShare * olLightResp);
+                    float olShadowGate = saturate(max(_NaCastShadowRecv, 0.0) * stockRecvGate * directSunShare * olLightResp);
                     if (olShadowGate > 0.001)
                     {
                         float olWorldAtten = naIsFinite1(fd.attenuation) ? saturate(fd.attenuation) : 1.0;
@@ -105,7 +104,7 @@ void naApplyColoredOutline(inout lilFragData fd, NaVRCLVCache lvCache)
         float3 castTint = naResolveCastShadowBaseTint(mono, castEnv.w, castEnv.rgb);
         float darkCrush = saturate(-_NaDarkShadowLift);
         castTint *= (1.0 - darkCrush * 0.85);
-        lineCol = lerp(lineCol, lineCol * castTint, olWorldShadowAmt * 0.65);
+        lineCol = naBlendCastShadowFaceWarmth(lineCol, lineCol * castTint, olWorldShadowAmt * 0.65, mono);
     }
 
     if (_NaOutlineDistFade > 0.001)

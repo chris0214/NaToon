@@ -173,6 +173,7 @@ namespace lilToon
         private MaterialProperty _NaCastShadowRecv;
         private MaterialProperty _NaCastShadowTint;
         private MaterialProperty _NaCastShadowFaceSoft;
+        private MaterialProperty _NaCastShadowFaceWarmth;
         private MaterialProperty _NaCastShadowSharpness;
         private MaterialProperty _NaCastShadowEdgeSSS;
         private MaterialProperty _NaCastShadowEdgeColor;
@@ -395,6 +396,7 @@ namespace lilToon
             _NaCastShadowRecv       = FindProperty("_NaCastShadowRecv", props, false);
             _NaCastShadowTint       = FindProperty("_NaCastShadowTint", props, false);
             _NaCastShadowFaceSoft   = FindProperty("_NaCastShadowFaceSoft", props, false);
+            _NaCastShadowFaceWarmth = FindProperty("_NaCastShadowFaceWarmth", props, false);
             _NaCastShadowSharpness  = FindProperty("_NaCastShadowSharpness", props, false);
             _NaCastShadowEdgeSSS    = FindProperty("_NaCastShadowEdgeSSS", props, false);
             _NaCastShadowEdgeColor  = FindProperty("_NaCastShadowEdgeColor", props, false);
@@ -1077,9 +1079,10 @@ namespace lilToon
             }
 
             EditorGUILayout.Space(2);
-            DrawProp(_NaCastShadowRecv, "角色自阴影 / 场景投影接收强度");
+            DrawProp(_NaCastShadowRecv, "主光自阴影 / 场景投影接收强度");
             DrawProp(_NaCastShadowTint, "自阴影 / 投影染色色调");
-            DrawProp(_NaCastShadowFaceSoft, "脸部防丑鼻影保护 (0=衣 / 1=脸)");
+            DrawProp(_NaCastShadowFaceSoft, "脸部防丑鼻影保护 (柔边/抑红边/减轻接触阴影)");
+            DrawProp(_NaCastShadowFaceWarmth, "主光投影暖色洁净保护 (防脸发灰)");
             DrawProp(_NaCastShadowSharpness, "投射阴影清晰度重塑 (0=写实柔影 / 1=清晰卡通影)");
             bool showEdgeSSS = _NaCastShadowEdgeSSS != null && _NaCastShadowEdgeSSS.floatValue > 0.001f;
             DrawProp(_NaCastShadowEdgeSSS, "投射阴影边缘暖色散射红边强度");

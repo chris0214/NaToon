@@ -24,6 +24,7 @@
     float _NaCastShadowRecv; \
     float4 _NaCastShadowTint; \
     float _NaCastShadowFaceSoft; \
+    float _NaCastShadowFaceWarmth; \
     float _NaCastShadowSharpness; \
     float _NaCastShadowEdgeSSS; \
     float4 _NaCastShadowEdgeColor; \

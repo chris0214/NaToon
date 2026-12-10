@@ -6,7 +6,8 @@
         _NaSoftShadowBias ("Lite PCSS Depth Bias", Range(0.0, 0.05)) = 0.004
         _NaCastShadowRecv ("Cast/Self Shadow Receive Strength", Range(0.0, 1.5)) = 0.85
         _NaCastShadowTint ("Cast/Self Shadow Color Tint", Color) = (0.58, 0.59, 0.68, 1.0)
-        _NaCastShadowFaceSoft ("Cast Shadow Face Protection", Range(0.0, 1.0)) = 0.0
+        _NaCastShadowFaceSoft ("Cast Shadow Face Softening & Edge Guard", Range(0.0, 1.0)) = 0.0
+        _NaCastShadowFaceWarmth ("Main Cast Shadow Face Warmth", Range(0.0, 1.0)) = 0.0
         _NaCastShadowSharpness ("Cast Shadow Anime Clarity (Sigmoid)", Range(0.0, 1.0)) = 0.38
         _NaCastShadowEdgeSSS ("Cast Shadow Edge Warm SSS", Range(0.0, 1.5)) = 0.45
         _NaCastShadowEdgeColor ("Cast Shadow Edge SSS Color", Color) = (1.0, 0.42, 0.28, 1.0)

@@ -1,4 +1,4 @@
-# NaToon v4.3.0
+# NaToon v4.3.1
 
 面向 VRChat（Unity `2022.3.22f1` · Built-in RP）的 `lilToon` 卡通渲染扩展。所有文件均位于 `Assets/NaToon/`，不改动原版 `lilToon`，兼容 `Assets/lilToon` 与 VCC 安装的 `Packages/jp.lilxyzw.liltoon`。
 

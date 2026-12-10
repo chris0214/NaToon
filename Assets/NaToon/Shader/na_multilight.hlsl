@@ -197,7 +197,7 @@ void naEvaluateSingleLocalLight(
         float penRibbon = max(shpPen, rawPen * 0.78) * smoothstep(-0.08, 0.28, ndl);
         float3 edgeTint = naIsFinite3(_NaCastShadowEdgeColor.rgb) ? max(_NaCastShadowEdgeColor.rgb, 0.0) : float3(1.0, 0.42, 0.28);
         edgeTint = lerp(edgeTint, lilGray(edgeTint).xxx, saturate(_MonochromeLighting));
-        float faceEdgeDamp = 1.0 - saturate(_NaCastShadowFaceSoft) * 0.52;
+        float faceEdgeDamp = 1.0 - naGetCastShadowFaceSoft() * 0.72;
         castEdgeOut = albedo * edgeTint * effLightCol * (penRibbon * _NaCastShadowEdgeSSS * effShadStr * faceEdgeDamp * 0.56);
     }
 
@@ -230,10 +230,11 @@ void naApplyMultiLightForwardAdd(inout lilFragData fd, float addDistAtten, float
     float shapedDist = naShapeMultiLightFalloff(rawDist, _NaAddLightFalloff);
 
     float rawShad = translucentMode ? 1.0 : (naIsFinite1(addShadowAtten) ? saturate(addShadowAtten) : 1.0);
-    float shapedShad = translucentMode ? 1.0 : naReshapeCastShadow(rawShad, _NaCastShadowSharpness);
-    float castFaceProt = saturate(_NaCastShadowFaceSoft);
+    float castFaceProt = naGetCastShadowFaceSoft();
+    float effAddSharp = _NaCastShadowSharpness * (1.0 - castFaceProt * 0.65);
+    float shapedShad = translucentMode ? 1.0 : naReshapeCastShadow(rawShad, effAddSharp);
     float shadExcl = naGetShadowExclusionWeight(fd.uvMain);
-    float effShadStr = translucentMode ? 0.0 : (saturate(_NaAddLightShadowStr) * (1.0 - castFaceProt * 0.85) * shadExcl);
+    float effShadStr = translucentMode ? 0.0 : (saturate(_NaAddLightShadowStr) * shadExcl);
     float effShadow = lerp(1.0, shapedShad, effShadStr);
 
     float3 rawLight = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) * shapedDist : float3(0.0, 0.0, 0.0);
