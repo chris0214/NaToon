@@ -311,7 +311,7 @@
             LIL_GET_OUTLINE_TEX \
             LIL_APPLY_OUTLINE_TONECORRECTION \
             NA_APPLY_OUTLINE_COLOR_SHADOW \
-            naApplyColoredOutline(fd); \
+            naApplyColoredOutline(fd, naOlLvCache); \
             if (_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && _NaUseColoredOutline > 0.5) { fd.addLightColor = float3(0.0, 0.0, 0.0); }
         #define BEFORE_DISTANCE_FADE \
             naApplyOutlineVertexLightsForwardBase(fd, input.naHasVertexLights);
@@ -320,7 +320,7 @@
             LIL_GET_OUTLINE_TEX \
             LIL_APPLY_OUTLINE_TONECORRECTION \
             LIL_APPLY_OUTLINE_COLOR \
-            naApplyColoredOutline(fd);
+            naApplyColoredOutline(fd, (NaVRCLVCache)0);
         #define BEFORE_DISTANCE_FADE \
             naApplyOutlineMultiLightForwardAdd(fd, naAddDistAtten, naAddShadowAtten);
     #endif
@@ -484,7 +484,10 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
             float naSSCSFactor = naComputeSSCS(fd, fd.origL, naGI.active, naGI.dominantDirWS, naGI.directionality, input.naHasVertexLights); \
             naApplyFusionShadowRamp(fd, naGI.active, naGI.L0, naGI.dominantColor, naGI.worldMatched * naGI.bakedOnlyRatio, NA_GET_DECAL2ND, NA_GET_DECAL3RD); \
             float3 naCleanUnlitDecalCol = fd.col.rgb; \
-            naApplySoftShadowPostShadow(fd, naSoftCastAtten, naDirRtAtten, naDirBakedOcc, naDirRtFade, fd.origL, naUnlitKeep); \
+            float4 naCastEnv = 0.0; \
+            if (naSoftCastAtten < 0.999 && naUnlitKeep > 0.001 && naCustomCastOwns && _UseShadow) \
+                naCastEnv = naGetCastShadowEnvironment(fd.positionWS, naLvCache); \
+            naApplySoftShadowPostShadow(fd, naSoftCastAtten, naDirRtAtten, naDirBakedOcc, naDirRtFade, fd.origL, naUnlitKeep, naCastEnv.w, naCastEnv.rgb); \
             naApplySSCSPostShadow(fd, naSSCSFactor, naUnlitKeep); \
             naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep); \
             naApplyHeightGradient(fd, naUnlitKeep); \

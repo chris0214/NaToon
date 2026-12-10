@@ -614,8 +614,8 @@ namespace lilToon
             SetF(mat, "_NaHairShadowUpClamp", 0.65f);
 
             // Decoupled Self/Cast-Shadow v4.0 (Sigmoid Clarity, Warm Terminator SSS, Anti-Mud Purify & 10-step SSCS)
-            SetF(mat, "_NaCastShadowRecv", isFace ? 0.28f : (isSkin ? 0.92f : 1.15f));
-            SetC(mat, "_NaCastShadowTint", new Color(0.44f, 0.45f, 0.66f, 1.0f));
+            SetF(mat, "_NaCastShadowRecv", isFace ? 0.25f : (isSkin ? 0.72f : 0.85f));
+            SetC(mat, "_NaCastShadowTint", new Color(0.58f, 0.59f, 0.68f, 1.0f));
             SetF(mat, "_NaCastShadowFaceSoft", isFace ? 0.85f : (isSkin ? 0.20f : 0.0f));
             SetF(mat, "_NaCastShadowSharpness", isFace ? 0.22f : 0.44f);
             SetF(mat, "_NaCastShadowEdgeSSS", isFace ? 0.28f : (isSkin ? 0.62f : 0.45f));

@@ -798,13 +798,13 @@ namespace lilToon
 
             var nonFace = activeMats.Where(m => !faceMats.Contains(m)).ToList();
             if (nonFace.Count > 0)
-                DrawSyncedSlider("身体/服装投影接收强度", nonFace[0], nonFace, "_NaCastShadowRecv", 0f, 1.5f, 1.05f, "Edit Body CastShadow Recv");
+                DrawSyncedSlider("身体/服装投影接收强度", nonFace[0], nonFace, "_NaCastShadowRecv", 0f, 1.5f, 0.85f, "Edit Body CastShadow Recv");
             if (faceMats.Count > 0)
             {
                 DrawSyncedSlider("脸部投影接收 (低值防鼻影)", faceMats[0], faceMats, "_NaCastShadowRecv", 0f, 1.5f, 0.25f, "Edit Face CastShadow Recv");
                 DrawSyncedSlider("脸部防丑鼻影保护", faceMats[0], faceMats, "_NaCastShadowFaceSoft", 0f, 1f, 0.85f, "Edit Face NoseProtect");
             }
-            DrawSyncedColor("投射阴影染色色调", bodyRef, activeMats, "_NaCastShadowTint", new Color(0.44f, 0.45f, 0.66f, 1f), false, "Edit CastShadow Tint");
+            DrawSyncedColor("投射阴影染色色调", bodyRef, activeMats, "_NaCastShadowTint", new Color(0.58f, 0.59f, 0.68f, 1f), false, "Edit CastShadow Tint");
             DrawSyncedSlider("投射阴影清晰度 (0柔/1清晰)", bodyRef, activeMats, "_NaCastShadowSharpness", 0f, 1f, 0.42f, "Edit CastShadow Sharpness");
             bool showCastEdgeCol = GetF(bodyRef, "_NaCastShadowEdgeSSS", 0f) > 0.001f;
             DrawSyncedSlider("投射阴影边缘暖边散射", bodyRef, activeMats, "_NaCastShadowEdgeSSS", 0f, 1.5f, 0.45f, "Edit CastShadow EdgeSSS");

@@ -27,6 +27,7 @@ struct NaVRCLVCache
     float3 L1b;
     float3 pointSpec;
     float3 dynamicPointSpec;
+    float4 castShadowVolume; // Linear volume ambient RGB and validity; excludes normal-dependent point lights.
 };
 
 struct NaGIData
@@ -122,14 +123,11 @@ float3 naApplySoftToeDarkRescue(float3 linearCol, float liftAmt)
     return linearCol * (targetLum / max(lum, 1e-5));
 }
 
-void naSampleLiveProbeSH(float3 positionWS, out float weight, out float3 L0, out float3 L1r, out float3 L1g, out float3 L1b)
+float naGetLiveProbeWeight(float3 positionWS)
 {
-    weight = 0.0;
-    L0 = 0.0; L1r = 0.0; L1g = 0.0; L1b = 0.0;
-
     if (_UdonNaGI_Enabled < 0.5)
     {
-        return;
+        return 0.0;
     }
 
     float blend = saturate(_UdonNaGI_ProbeBlend);
@@ -140,7 +138,13 @@ void naSampleLiveProbeSH(float3 positionWS, out float weight, out float3 L0, out
         distMask = smoothstep(1.0, 0.25, dist * _UdonNaGI_ProbeCenter.w);
     }
 
-    weight = blend * distMask;
+    return blend * distMask;
+}
+
+void naSampleLiveProbeSH(float3 positionWS, out float weight, out float3 L0, out float3 L1r, out float3 L1g, out float3 L1b)
+{
+    weight = naGetLiveProbeWeight(positionWS);
+    L0 = 0.0; L1r = 0.0; L1g = 0.0; L1b = 0.0;
     if (weight <= 0.001)
     {
         return;
@@ -224,6 +228,43 @@ void naSampleUnityBakedProbeSH(float3 positionWS, out float valid, out float3 L0
     valid = 1.0;
 }
 
+// Only cast-shadow tint uses this continuous ambient blend; base lighting and GI bounce keep their own inputs.
+float4 naGetCastShadowEnvironment(float3 positionWS, NaVRCLVCache lvCache)
+{
+    if (!naIsFinite1(_NaDarkShadowLift))
+        return 0.0;
+    float keep = 1.0 - saturate(-_NaDarkShadowLift);
+    if (_NaUseRealtimeGI < 0.5 || _NaWorldLightMatch <= 0.0 || _MonochromeLighting >= 0.999 || keep <= 0.0)
+        return 0.0;
+
+    float4 ambient = lvCache.castShadowVolume;
+    if (ambient.w < 0.5)
+    {
+        float3 L1r, L1g, L1b;
+        naSampleUnityBakedProbeSH(positionWS, ambient.w, ambient.rgb, L1r, L1g, L1b);
+    }
+    if (!naIsFinite3(ambient.rgb))
+        ambient = 0.0;
+
+    // Bound HDR values before the blend and the shared tint's optional half-precision Gamma conversion.
+    const float maxProbeL0 = 65504.0;
+    ambient.rgb = min(ambient.rgb, maxProbeL0);
+    float probeW = naGetLiveProbeWeight(positionWS);
+    if (naIsFinite1(probeW) && probeW > 0.0)
+    {
+        float3 liveL0;
+        if (_UdonNaGI_UseTex > 0.5)
+            liveL0 = _UdonNaGI_SH_Tex.SampleLevel(lil_sampler_linear_clamp, float2(0.125, 0.5), 0).rgb;
+        else
+            liveL0 = float3(_UdonNaGI_SHAr.w, _UdonNaGI_SHAg.w, _UdonNaGI_SHAb.w);
+        if (naIsFinite3(liveL0))
+            ambient = float4(lerp(ambient.rgb, clamp(liveL0, 0.0, maxProbeL0), probeW), 1.0);
+    }
+
+    ambient.rgb *= keep * keep * sqrt(keep);
+    return ambient;
+}
+
 // Camera-invariant per-pixel World-Matched Base Illumination (Body + Outline!):
 //   1. Evaluates VRC Light Volumes v3 ONCE per pixel (caches SH + 128-light specular for naGatherRealtimeGI).
 //   2. Evaluates Geomerics non-linear L1 SH + Soft-Toe Dark Rescue across VRCLV, NaGI Probe, and Baked Light Probes,
@@ -283,6 +324,8 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
         else
         {
             volL0 = max(volL0, 0.0);
+            // Cache before the LIGHTMAP_ON early return; never feed this back into base lighting.
+            lvCache.castShadowVolume = float4(volL0, 1.0);
         }
 
         if (!naIsFinite3(ptL0) || !naIsFinite3(ptL1r) || !naIsFinite3(ptL1g) || !naIsFinite3(ptL1b))
@@ -818,6 +861,7 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
 void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCache) { lvCache = (NaVRCLVCache)0; }
 void naInjectVRCLVBaseLighting(inout lilFragData fd) {}
 float3 naGetLiveVolumeDiffuseColor(NaVRCLVCache lvCache, float3 N) { return float3(0.0, 0.0, 0.0); }
+float4 naGetCastShadowEnvironment(float3 positionWS, NaVRCLVCache lvCache) { return 0.0; }
 
 #if !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
 NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)

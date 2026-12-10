@@ -25,7 +25,7 @@ float3 naOutlineSoftACES(float3 x)
     return (x * (2.51 * x + 0.03)) / max(x * (2.43 * x + 0.59) + 0.14, 1e-4);
 }
 
-void naApplyColoredOutline(inout lilFragData fd)
+void naApplyColoredOutline(inout lilFragData fd, NaVRCLVCache lvCache)
 {
     if (_NaUseColoredOutline < 0.5) return;
 
@@ -101,8 +101,8 @@ void naApplyColoredOutline(inout lilFragData fd)
 
     if (olWorldShadowAmt > 0.001)
     {
-        float3 castTint = naIsFinite3(_NaCastShadowTint.rgb) ? clamp(_NaCastShadowTint.rgb, 0.05, 1.0) : float3(0.44, 0.45, 0.66);
-        castTint = lerp(castTint, lilGray(castTint).xxx, mono);
+        float4 castEnv = naGetCastShadowEnvironment(fd.positionWS, lvCache);
+        float3 castTint = naResolveCastShadowBaseTint(mono, castEnv.w, castEnv.rgb);
         float darkCrush = saturate(-_NaDarkShadowLift);
         castTint *= (1.0 - darkCrush * 0.85);
         lineCol = lerp(lineCol, lineCol * castTint, olWorldShadowAmt * 0.65);
@@ -238,7 +238,7 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
 #endif
 
 #else
-void naApplyColoredOutline(inout lilFragData fd) {}
+void naApplyColoredOutline(inout lilFragData fd, NaVRCLVCache lvCache) {}
 void naApplyOutlineVertexLightsForwardBase(inout lilFragData fd, float hasVertexLights) {}
 void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten, float addShadowAtten) {}
 #endif // LIL_BRP && LIL_OUTLINE && Forward

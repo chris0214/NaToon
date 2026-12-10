@@ -543,6 +543,34 @@ float naResolveForwardBaseWorldShadow(float2 uv1, float3 positionWS, float baseA
 }
 #endif
 
+// Share the cast-shadow palette across the body and outline without sampling another probe.
+static const float3 NA_CAST_SHADOW_LUMA = float3(0.2126, 0.7152, 0.0722);
+
+float3 naResolveCastShadowBaseTint(float mono, float giActive, float3 envCol)
+{
+    float3 baseTint = naIsFinite3(_NaCastShadowTint.rgb) ? clamp(_NaCastShadowTint.rgb, 0.05, 1.0) : float3(0.58, 0.59, 0.68);
+    baseTint = lerp(baseTint, lilGray(baseTint).xxx, mono);
+
+    float worldMatch = saturate(_NaWorldLightMatch);
+    if (giActive > 0.001 && worldMatch > 0.0 && mono < 0.999 && naIsFinite3(envCol))
+    {
+        float envLuma = dot(envCol, NA_CAST_SHADOW_LUMA);
+        if (envLuma > 0.01)
+        {
+            float envWeight = 0.48 * worldMatch * smoothstep(0.01, 0.08, envLuma) * (1.0 - mono);
+            #if defined(UNITY_COLORSPACE_GAMMA)
+                // GI arrives in linear space; match the tint's working space after testing probe energy.
+                envCol = LinearToGammaSpace(max(envCol, 0.0));
+                envLuma = dot(envCol, NA_CAST_SHADOW_LUMA);
+            #endif
+            float3 envChroma = clamp(envCol / max(envLuma, 1e-4), 0.65, 1.38);
+            float baseLuma = max(dot(baseTint, NA_CAST_SHADOW_LUMA), 1e-4);
+            baseTint = lerp(baseTint, baseLuma * envChroma, envWeight);
+        }
+    }
+    return baseTint;
+}
+
 //------------------------------------------------------------------------------------------------------------------------------
 // Decoupled Cast/Self-Shadow Layering for ForwardBase:
 //   - Slope-scale grazing-angle anti-acne protection (eliminates raw shadowmap stair-stripes on grazing sleeves/cheeks)
@@ -552,7 +580,7 @@ float naResolveForwardBaseWorldShadow(float2 uv1, float3 positionWS, float baseA
 //   - Shadow saturation purification (_NaCastShadowSatPurify) so cast shadows stay luminous and never muddy grey!
 //------------------------------------------------------------------------------------------------------------------------------
 #if defined(LIL_BRP) && !defined(LIL_PASS_FORWARDADD) && !defined(LIL_OUTLINE)
-void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep)
+void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep, float giActive, float3 envCol)
 {
     if (softCastAtten >= 0.999 || unlitKeep <= 0.001)
     {
@@ -646,17 +674,19 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float satPurify = max(_NaCastShadowSatPurify, 0.0) * (1.0 - mono);
         if (satPurify > 0.001)
         {
-            float luma = dot(curCol, float3(0.2126, 0.7152, 0.0722));
-            float3 pureCol = max(lerp(float3(luma, luma, luma), curCol, 1.0 + satPurify * 0.55), 0.0);
+            float luma = dot(curCol, NA_CAST_SHADOW_LUMA);
+            float3 pureCol = max(lerp(float3(luma, luma, luma), curCol, 1.0 + satPurify * 0.28), 0.0);
             curCol = lerp(curCol, pureCol, mixAmt * 0.85);
         }
 
-        // Deepen shadow contrast smoothly with effRecv
-        float3 baseTint = naIsFinite3(_NaCastShadowTint.rgb) ? clamp(_NaCastShadowTint.rgb, 0.05, 1.0) : float3(0.44, 0.45, 0.66);
-        baseTint = lerp(baseTint, lilGray(baseTint).xxx, mono);
-        float depthPow = lerp(0.95, 1.65, saturate(effRecv * 0.72));
+        // Adjust only luminance so deepening a shadow does not amplify its color cast.
+        float3 baseTint = naResolveCastShadowBaseTint(mono, giActive, envCol);
+        float baseLuma = max(dot(baseTint, NA_CAST_SHADOW_LUMA), 1e-4);
+        float depthPow = lerp(0.88, 1.24, saturate(effRecv * 0.68));
+        float targetLuma = pow(baseLuma, depthPow);
+        float3 tintedCol = clamp(baseTint * (targetLuma / baseLuma), 0.04, 1.0);
         float darkCrush = saturate(-_NaDarkShadowLift);
-        float3 castTint = pow(baseTint, depthPow) * (1.0 - darkCrush * 0.90);
+        float3 castTint = tintedCol * (1.0 - darkCrush * 0.90);
         float3 shadowedCol = lerp(curCol, curCol * castTint, mixAmt);
 
         // Cast-Shadow Terminator Warm Subsurface Scattering Red/Coral Edge:
@@ -690,7 +720,7 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
     #endif
 }
 #else
-void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep) {}
+void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, float rtAtten, float bakedOcc, float rtFade, float3 origL, float unlitKeep, float giActive, float3 envCol) {}
 #endif
 
 #endif // NATOON_SOFT_SHADOW_INCLUDED
