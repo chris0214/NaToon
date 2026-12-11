@@ -44,8 +44,8 @@
         //----------------------------------------------------------------------------------------------------------------------
         // NaToon v2.0+ Real-Time Global Illumination & Multi-Light Interaction (VRC Light Volumes v3 + NaGI Live Probe + Geomerics SH)
         [lilToggle] _NaUseRealtimeGI ("Enable Realtime GI & Multi-Light Interaction", Int) = 1
-        _NaWorldLightMatch ("World Lighting Match (0=Stock / 1=True Scene)", Range(0.0, 1.0)) = 0.72
-        _NaDarkShadowLift ("Dark Shadow Control (-1=Pure Black / +1=Soft Lift)", Range(-1.0, 1.0)) = 0.55
+        _NaWorldLightMatch ("World Lighting Match (0=Stock / 1=True Scene)", Range(0.0, 1.0)) = 0.78
+        _NaDarkShadowLift ("Dark Shadow Control (-1=Pure Black / +1=Soft Lift)", Range(-1.0, 1.0)) = 0.38
         _NaGIStrength ("Realtime GI Bounce Strength", Range(0.0, 2.0)) = 0.85
         _NaGIShadowBounce ("Shadow-Side Color Bounce", Range(0.0, 1.5)) = 0.65
         _NaGIFaceCleanliness ("Face Skin Anti-Mud Protection", Range(0.0, 1.0)) = 0.55
@@ -74,8 +74,6 @@
         _NaRampTermStrength ("Terminator Band Strength", Range(0.0, 1.5)) = 0.65
         _NaRampFaceProtect ("Face Cleanliness Protection", Range(0.0, 1.0)) = 0.0
         _NaRampGICoupling ("NaGI Auto Warm/Cool Ramp Shift", Range(0.0, 1.0)) = 0.55
-        _NaRampBacklightAtmo ("X-Toon Backlight Atmosphere", Range(0.0, 1.0)) = 0.36
-        _NaRampBacklightColor ("X-Toon Backlight Air Tint", Color) = (0.76, 0.84, 1.02, 1.0)
 
         [lilToggle] _NaUseHeightGrad ("Use 3-Stage Vertical Height Gradient", Int) = 0
         _NaHeightGradBottom ("Height Gradient Bottom Y (m)", Range(-1.0, 2.0)) = 0.0
@@ -198,7 +196,8 @@
 
         //----------------------------------------------------------------------------------------------------------------------
         // NaToon v4.0 Per-Character GT Tonemapping (Highlight Color Protection, OFF by Default)
-        [lilToggle] _NaUseGTTonemap ("Use Per-Character GT Tonemap (Anti-Blowout)", Int) = 0
+        [Enum(Off, 0, Highlight Bloom Guard, 1, Filmic GT Tonemap, 2)] _NaUseGTTonemap ("Anti-Blowout / Tonemap Mode", Int) = 1
+        _NaBloomGuardLimit ("Anti-Blowout Highlight Ceiling", Range(0.55, 2.0)) = 0.88
         _NaGTStrength ("GT Tonemap Blend Strength", Range(0.0, 1.0)) = 0.75
         _NaGTLinearStart ("Linear Preservation Start", Range(0.15, 0.65)) = 0.32
         _NaGTContrast ("Midtone Contrast", Range(0.70, 1.45)) = 1.0

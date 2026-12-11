@@ -127,7 +127,7 @@ void naApplyOutlineVertexLightsForwardBase(inout lilFragData fd, float hasVertex
 {
     float olML = max(_NaOutlineMultiLight, 0.0);
     float olEnableLight = saturate(_OutlineEnableLighting);
-    float vlGain = max(_VertexLightStrength, 0.0) * 1.18;
+    float vlGain = max(_VertexLightStrength, 0.0);
     if (_NaUseColoredOutline < 0.5 || hasVertexLights < 0.5 || _NaUseMultiLight < 0.5 || _NaAddLightVertexPerPixel < 0.5 || olML <= 0.001 || vlGain <= 1e-4 || olEnableLight <= 0.001)
     {
         return;
@@ -221,7 +221,18 @@ void naApplyOutlineMultiLightForwardAdd(inout lilFragData fd, float addDistAtten
 
     float3 outlineBaseTint = (_NaUseColoredOutline >= 0.5) ? saturate(fd.albedo + 0.42) : saturate(fd.albedo + 0.18);
     float3 rawGlow = lightIn * outlineBaseTint * (litSideMask * max(_NaOutlineMultiLight, 0.0) * max(_NaAddLightStrength, 0.0) * 0.85);
-    float3 safeGlow = naOutlineSoftACES(rawGlow) * naGetTransparentAlphaMask(fd.col.a);
+    float3 safeGlow;
+    if (naIsBloomGuardEnabled())
+    {
+        float envBudget, effAddCeil;
+        naGetForwardAddBudget(envBudget, effAddCeil);
+        safeGlow = naApplySoftShoulderColor(naOutlineSoftACES(rawGlow * envBudget), effAddCeil, 0.65, naGetGTSatProtect());
+    }
+    else
+    {
+        safeGlow = naOutlineSoftACES(rawGlow);
+    }
+    safeGlow *= naGetTransparentAlphaMask(fd.col.a);
 
     if (naIsFinite3(safeGlow))
     {

@@ -127,7 +127,26 @@ void naApplySSRim(inout lilFragData fd, float giActive, float3 giL0, float3 giL1
     float alpha = saturate(rimFactor * _NaSSRimColor.a * litRimKeep);
 
     float3 rimTarget = max(fd.col.rgb * 0.50 + rimRGB * 0.80, fd.col.rgb + rimRGB * 0.48);
-    fd.col.rgb = lerp(fd.col.rgb, rimTarget, alpha);
+    if (!naIsFinite3(rimTarget) || !naIsFinite1(alpha)) return;
+    if (naIsBloomGuardEnabled())
+    {
+        float alphaMask = naGetTransparentAlphaMask(fd.col.a);
+        if (!naIsFinite1(alphaMask) || alphaMask <= 1e-4) return;
+        float3 rimAdd = max(rimTarget - fd.col.rgb, 0.0) * alpha;
+        float3 unpremulCol = fd.col.rgb / alphaMask;
+        float3 unpremulRimAdd = rimAdd / alphaMask;
+        if (!naIsFinite3(unpremulCol) || !naIsFinite3(unpremulRimAdd)) return;
+
+        float3 headroom = max(naGetBloomGuardCeiling() * 1.06 - unpremulCol, 0.0);
+        float3 safeRimAdd = unpremulRimAdd * (headroom / (headroom + unpremulRimAdd + 1e-4));
+        float3 outCol = (unpremulCol + safeRimAdd) * alphaMask;
+        if (naIsFinite3(outCol)) fd.col.rgb = max(outCol, 0.0);
+    }
+    else
+    {
+        float3 outCol = lerp(fd.col.rgb, rimTarget, alpha);
+        if (naIsFinite3(outCol)) fd.col.rgb = outCol;
+    }
 }
 
 #endif

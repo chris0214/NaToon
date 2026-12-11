@@ -95,14 +95,11 @@ void naApplyCustomGGXSpecular(inout lilFragData fd, float giActive, float3 giDom
 
     float alphaMask = naGetTransparentAlphaMask(fd.col.a);
     float3 rawSpec = dispTint * metalTint * lightCol * (specShape * fresnel * shadowGate * _NaGGXStrength * addSpecBoost * 0.92 * unlitKeep);
-    #if defined(UNITY_PASS_FORWARDADD)
-        rawSpec = naEvaluateGTForwardAdd(max(rawSpec, 0.0));
-    #endif
-    float3 specFinal = rawSpec * alphaMask;
+    float3 specFinal = max(rawSpec, 0.0) * alphaMask;
 
-    if (naIsFinite3(specFinal))
+    if (naIsFinite3(rawSpec) && naIsFinite3(specFinal))
     {
-        fd.col.rgb += max(specFinal, 0.0);
+        fd.col.rgb += specFinal;
     }
 }
 

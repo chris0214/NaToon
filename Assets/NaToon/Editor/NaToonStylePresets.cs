@@ -64,8 +64,8 @@ namespace lilToon
             switch (tier)
             {
                 case NaToonLightingAtmosphereId.SoftAnime:
-                    worldMatch = 0.55f;
-                    darkControl = 0.70f;
+                    worldMatch = 0.58f;
+                    darkControl = 0.60f;
                     bakedProbeBounce = 0.85f;
                     return;
                 case NaToonLightingAtmosphereId.HighContrast:
@@ -79,8 +79,8 @@ namespace lilToon
                     bakedProbeBounce = 0.25f;
                     return;
                 default:
-                    worldMatch = 0.72f;
-                    darkControl = 0.55f;
+                    worldMatch = 0.78f;
+                    darkControl = 0.38f;
                     bakedProbeBounce = 0.80f;
                     return;
             }
@@ -297,7 +297,9 @@ namespace lilToon
             bool? enableHairShiftTexOverride = null,
             float? ggxUseSmoothMapOverride = null,
             bool? enableIBLOverride = null,
-            bool? enableLTCGIOverride = null)
+            bool? enableLTCGIOverride = null,
+            int? tonemapModeOverride = null,
+            float? bloomGuardLimitOverride = null)
         {
             if (mat == null) return;
             NaToonMaterialRole role = roleOverride ?? DetectRole(mat);
@@ -331,8 +333,6 @@ namespace lilToon
             float termStrength = isOrganicSkin ? 0.55f : 0.28f;
             float faceProtect = isFace ? 0.78f : (isSkin ? 0.35f : (isEye ? 0.90f : 0.0f));
             float rampGICouple = 0.55f;
-            float xtoonBackAtmo = isEye ? 0.0f : 0.36f;
-            Color xtoonBackCol = new Color(0.76f, 0.84f, 1.02f, 1f);
             bool useFabricSheen = role == NaToonMaterialRole.Cloth;
             float fabricSheenStr = 0.38f;
             float fabricSheenRough = 0.58f;
@@ -360,7 +360,7 @@ namespace lilToon
             float olDistFade = 0.50f;
 
             // Hair Kajiya-Kay: View-Locked Crown Halo + Fine Combed Vertical Silk Fibers
-            bool useHairSpec = enableHairSpecOverride ?? isHair;
+            bool useHairSpec = enableHairSpecOverride ?? false;
             float hairLightFollow = 0.0f;
             float hairSmooth = 0.94f;
             Color hairC1 = new Color(1.00f, 0.96f, 0.95f, 1f);
@@ -422,7 +422,6 @@ namespace lilToon
                     ggxDisp = 0.48f;
                     ggxStr = isMetal ? 1.00f : 0.75f;
                     blushStr = isFace ? 0.30f : 0.35f;
-                    xtoonBackCol = new Color(1.02f, 0.86f, 0.74f, 1f);
                     break;
 
                 case NaToonStylePresetId.BrightCrisp:
@@ -487,7 +486,6 @@ namespace lilToon
                     ggxDisp = 0.90f;
                     ggxHue = 0.18f;
                     blushStr = isFace ? 0.24f : 0.28f;
-                    xtoonBackCol = new Color(0.68f, 0.82f, 1.04f, 1f);
                     break;
             }
 
@@ -507,8 +505,6 @@ namespace lilToon
             SetF(mat, "_NaRampTermStrength", termStrength);
             SetF(mat, "_NaRampFaceProtect", faceProtect);
             SetF(mat, "_NaRampGICoupling", rampGICouple);
-            SetF(mat, "_NaRampBacklightAtmo", xtoonBackAtmo);
-            SetC(mat, "_NaRampBacklightColor", xtoonBackCol);
 
             // Charlie Sheen Fabric & Fur Velvet (SIGGRAPH 2017 — default subtle on Cloth only!)
             SetF(mat, "_NaUseFabricSheen", (enableFabricSheenOverride ?? useFabricSheen) ? 1f : 0f);
@@ -540,7 +536,7 @@ namespace lilToon
 
             // Hair Kajiya-Kay
             SetF(mat, "_NaUseHairSpec", useHairSpec ? 1f : 0f);
-            if (useHairSpec)
+            if (isHair || useHairSpec)
             {
                 SetF(mat, "_NaHairLightFollow", hairLightFollow);
                 SetF(mat, "_NaHairNormalSmooth", hairSmooth);
@@ -598,8 +594,8 @@ namespace lilToon
             SetF(mat, "_NaAddLightSSS", isFace ? 0.65f : (isSkin ? 0.55f : 0.0f));
             SetC(mat, "_NaAddLightSSSColor", new Color(1.0f, 0.34f, 0.22f, 1.0f));
             SetF(mat, "_NaAddLightSpecScale", 1.25f);
-            SetF(mat, "_NaWorldLightMatch", 0.72f);
-            SetF(mat, "_NaDarkShadowLift", 0.55f);
+            SetF(mat, "_NaWorldLightMatch", 0.78f);
+            SetF(mat, "_NaDarkShadowLift", 0.38f);
             SetF(mat, "_NaGIFaceCleanliness", isFace ? 0.76f : (isSkin ? 0.42f : 0.18f));
             SetF(mat, "_NaBakedProbeBounce", 0.80f);
             SetF(mat, "_NaUseLTCGI", (enableLTCGIOverride ?? true) ? 1f : 0f);
@@ -621,10 +617,18 @@ namespace lilToon
             SetF(mat, "_NaSSCSViewBias", isFace ? 0.25f : 0.40f);
             SetC(mat, "_NaSSCSColor", new Color(0.48f, 0.46f, 0.68f, 1.0f));
 
-            // Preserve user's Per-Character GT Tonemap toggle on preset switches; only write when explicitly requested (e.g. initial conversion).
-            if (enableGTTonemapOverride.HasValue)
+            // Keep the legacy boolean override for existing callers; the three-mode override takes precedence.
+            if (tonemapModeOverride.HasValue)
+            {
+                SetF(mat, "_NaUseGTTonemap", Mathf.Clamp(tonemapModeOverride.Value, 0, 2));
+            }
+            else if (enableGTTonemapOverride.HasValue)
             {
                 SetF(mat, "_NaUseGTTonemap", enableGTTonemapOverride.Value ? 1f : 0f);
+            }
+            if (bloomGuardLimitOverride.HasValue)
+            {
+                SetF(mat, "_NaBloomGuardLimit", Mathf.Clamp(bloomGuardLimitOverride.Value, 0.55f, 2.0f));
             }
 
             EditorUtility.SetDirty(mat);
@@ -661,7 +665,8 @@ namespace lilToon
             bool keepHair          = m.HasProperty("_NaUseHairSpec") && m.GetFloat("_NaUseHairSpec") > 0.5f;
             bool keepGGX           = m.HasProperty("_NaUseGGXSpec") && m.GetFloat("_NaUseGGXSpec") > 0.5f;
             bool keepMultiLight    = !m.HasProperty("_NaUseMultiLight") || m.GetFloat("_NaUseMultiLight") > 0.5f;
-            bool keepGT            = m.HasProperty("_NaUseGTTonemap") && m.GetFloat("_NaUseGTTonemap") > 0.5f;
+            int keepTonemapMode    = m.HasProperty("_NaUseGTTonemap") ? Mathf.Clamp(Mathf.RoundToInt(m.GetFloat("_NaUseGTTonemap")), 0, 2) : 1;
+            float keepBloomLimit   = m.HasProperty("_NaBloomGuardLimit") ? m.GetFloat("_NaBloomGuardLimit") : 0.88f;
             bool keepFabricSheen   = m.HasProperty("_NaUseFabricSheen") && m.GetFloat("_NaUseFabricSheen") > 0.5f;
             bool keepHeightGrad    = m.HasProperty("_NaUseHeightGrad") && m.GetFloat("_NaUseHeightGrad") > 0.5f;
             int keepHairZigzag     = m.HasProperty("_NaHairZigzagMode") ? Mathf.Clamp(Mathf.RoundToInt(m.GetFloat("_NaHairZigzagMode")), 0, 3) : 0;
@@ -681,14 +686,15 @@ namespace lilToon
                 enableHairSpecOverride: keepHair,
                 enableMultiLightOverride: keepMultiLight,
                 rampModeOverride: keepRampMode,
-                enableGTTonemapOverride: keepGT,
                 enableFabricSheenOverride: keepFabricSheen,
                 enableHeightGradOverride: keepHeightGrad,
                 hairZigzagModeOverride: keepHairZigzag,
                 enableHairShiftTexOverride: keepHairShiftTex,
                 ggxUseSmoothMapOverride: keepGGXSmoothMap,
                 enableIBLOverride: keepIBL,
-                enableLTCGIOverride: keepLTCGI);
+                enableLTCGIOverride: keepLTCGI,
+                tonemapModeOverride: keepTonemapMode,
+                bloomGuardLimitOverride: keepBloomLimit);
         }
 
         /// <summary>
@@ -708,7 +714,6 @@ namespace lilToon
             SetF(m, "_NaUseRealtimeGI", 0f);
             SetF(m, "_NaUseLTCGI", 0f);
             SetF(m, "_NaRampMode", 0f);
-            SetF(m, "_NaRampBacklightAtmo", 0f);
             SetF(m, "_NaUseHeightGrad", 0f);
             SetF(m, "_NaUseSkinRimSSS", 0f);
             SetF(m, "_NaUseColoredOutline", 0f);
@@ -741,7 +746,7 @@ namespace lilToon
             SetF(mat, "_OutlineBlendOpFA", enableMultiLight ? 0f : 4f); // Punctual Lit Outline Add blend!
             SetF(mat, "_OutlineSrcBlendFA", 1f);
             SetF(mat, "_OutlineDstBlendFA", 1f);
-            SetF(mat, "_VertexLightStrength", enableMultiLight ? 0.85f : 0f);
+            SetF(mat, "_VertexLightStrength", enableMultiLight ? 0.70f : 0f);
             EditorUtility.SetDirty(mat);
         }
 

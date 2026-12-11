@@ -216,7 +216,7 @@ void naApplyHairKajiyaKay(inout lilFragData fd, float4 bakedSphereData, float gi
             lightCol = max(lightCol, giCol * (giActive * 0.45));
         }
         // Gently fold VRChat's 4 Non-Important Vertex Point Lights into crown halo color in dark rooms!
-        float vlGain = max(_VertexLightStrength, 0.0) * 1.18;
+        float vlGain = max(_VertexLightStrength, 0.0);
         if (hasVertexLights > 0.5 && _NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && vlGain > 1e-4)
         {
             float3 vDirs[4];
@@ -368,16 +368,18 @@ void naApplyHairKajiyaKay(inout lilFragData fd, float4 bakedSphereData, float gi
 
     float3 result = (totalSpec + upLightAdd) * unlitKeep;
     float alphaMask = naGetTransparentAlphaMask(fd.col.a);
-    if (alphaMask > 1e-4 && naIsFinite3(result))
+    if (naIsFinite1(alphaMask) && alphaMask > 1e-4 && naIsFinite3(result))
     {
         #if defined(UNITY_PASS_FORWARDADD)
-            float3 addHair = naEvaluateGTForwardAdd(max(result, 0.0));
-            fd.col.rgb = max(fd.col.rgb + addHair * alphaMask, 0.0);
+            fd.col.rgb = max(fd.col.rgb + max(result, 0.0) * alphaMask, 0.0);
         #else
             float3 unpremulCol = max(fd.col.rgb / alphaMask, 0.0);
             float3 softAdded = max(result, 0.0);
-            float3 headroom = max(1.35 - unpremulCol, 0.14);
-            fd.col.rgb = (unpremulCol + softAdded * (headroom / (headroom + softAdded * 0.50))) * alphaMask;
+            bool guardEnabled = naIsBloomGuardEnabled();
+            float hairCeil = guardEnabled ? max(naGetBloomGuardCeiling() * 1.06, 0.94) : 1.35;
+            float3 headroom = max(hairCeil - unpremulCol, guardEnabled ? 0.04 : 0.14);
+            float3 outCol = (unpremulCol + softAdded * (headroom / (headroom + softAdded * 0.50))) * alphaMask;
+            if (naIsFinite3(outCol)) fd.col.rgb = outCol;
         #endif
     }
 }

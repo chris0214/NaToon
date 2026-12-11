@@ -8,7 +8,7 @@
 //   - Per-pixel Graham Hazel / Geomerics non-linear L1 SH diffuse reconstruction: strictly non-negative (zero negative ringing),
 //     energy-conserving, 100% world-normal camera-orbit invariant, with sky-up face cleanliness normal bias.
 //   - Perceptual Soft-Toe Dark Exposure Lift: strictly monotonic (never flat slabs), zero-anchored (0.0000 in pitch-black horror rooms),
-//     strict 1.0x identity above 0.42 linear (zero daylight washout), chroma-preserving across warm/cool/neon rooms.
+//     strict 1.0x identity above 0.36 linear (zero daylight washout), chroma-preserving across warm/cool/neon rooms.
 //   - Anti-double-crush pure-baked decoupling + shared Body/Outline base illumination synchronization.
 //------------------------------------------------------------------------------------------------------------------------------
 #ifndef NATOON_REALTIME_GI_INCLUDED
@@ -101,24 +101,25 @@ float3 naEvaluateGeomericsSH(float3 L0, float3 L1r, float3 L1g, float3 L1b, floa
 
 // Perceptual Soft-Toe Dark Exposure Rescue (Linear Space):
 //   - Strict zero-anchor (0.0000 -> 0.0000 in pitch-black horror rooms)
-//   - Strict bright-identity (>= 0.42 linear -> 1.000x untouched in bright daylight)
+//   - Strict bright-identity (>= 0.36 linear -> 1.000x untouched in bright daylight)
 //   - Strictly monotonic power toe in dim/dark rooms (preserves full 3D shading relief, never flat slabs!)
 //   - Scalar luminance ratio preserves true room hue (warm baked lamp / cool window / midnight neon)
 float3 naApplySoftToeDarkRescue(float3 linearCol, float liftAmt)
 {
+    if (!naIsFinite3(linearCol)) return 0.0;
     linearCol = max(linearCol, 0.0);
-    float lift = saturate(liftAmt);
+    float lift = naIsFinite1(liftAmt) ? saturate(liftAmt) : 0.0;
     if (lift <= 0.001) return linearCol;
 
     float lum = dot(linearCol, float3(0.2126, 0.7152, 0.0722));
     float gate = smoothstep(0.0004, 0.004, lum);
     if (gate <= 1e-4) return linearCol;
 
-    const float xRef = 0.42;
+    const float xRef = 0.36;
     if (lum >= xRef) return linearCol;
 
     float t = saturate(lum / xRef);
-    float liftedT = lerp(t, pow(max(t, 1e-5), 0.52), lift * gate);
+    float liftedT = lerp(t, pow(max(t, 1e-5), 0.58), lift * gate);
     float targetLum = liftedT * xRef;
     return linearCol * (targetLum / max(lum, 1e-5));
 }
@@ -354,7 +355,9 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
 
     float mono = saturate(_MonochromeLighting);
     float unlit = saturate(_AsUnlit);
-    float safeMaxLim = clamp(_LightMaxLimit, 0.05, 16.0);
+    float safeMaxLim = naIsFinite1(_LightMaxLimit) ? clamp(_LightMaxLimit, 0.05, 16.0) : 1.0;
+    bool guardEnabled = naIsBloomGuardEnabled();
+    float inputCeil = guardEnabled ? min(safeMaxLim, max(naGetBloomGuardCeiling() * 1.12, 0.96)) : safeMaxLim;
     float3 dirSunRaw = naIsFinite3(_LightColor0.rgb) ? max(_LightColor0.rgb, 0.0) : float3(0.0, 0.0, 0.0);
 
     // Preserve existing VRCLV base injection & camera-invariant dominant light direction when VRCLV is active
@@ -379,7 +382,11 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
             shMin = LinearToGammaSpace(shMin);
         #endif
 
-        float3 directLight = clamp(shMax + dirSunRaw, _LightMinLimit, safeMaxLim);
+        float3 rawDirect = shMax + dirSunRaw;
+        float minLight = naIsFinite1(_LightMinLimit) ? _LightMinLimit : 0.0;
+        float3 directLight = guardEnabled
+            ? naApplySoftShoulderColor(max(rawDirect, min(minLight, safeMaxLim)), inputCeil, 0.65, 0.85)
+            : clamp(rawDirect, minLight, safeMaxLim);
         directLight = lerp(directLight, lilGray(directLight).xxx, mono);
         directLight = lerp(directLight, float3(1.0, 1.0, 1.0), unlit);
 
@@ -387,7 +394,9 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
         fd.ln = dot(fd.L, fd.N);
         fd.lightColor = directLight;
         #if !defined(LIL_OUTLINE)
-            float3 indirectLight = clamp(shMin, 0.0, safeMaxLim);
+            float3 indirectLight = guardEnabled
+                ? naApplySoftShoulderColor(max(shMin, 0.0), inputCeil, 0.65, 0.85)
+                : clamp(shMin, 0.0, safeMaxLim);
             indirectLight = lerp(indirectLight, lilGray(indirectLight).xxx, mono);
             indirectLight = lerp(indirectLight, float3(0.0, 0.0, 0.0), unlit);
             fd.indLightColor = indirectLight;
@@ -544,11 +553,11 @@ void naInjectVRCLVBaseLightingCached(inout lilFragData fd, out NaVRCLVCache lvCa
         float3 rescuedGeo  = max(rescuedGeoLinear, 0.0);
     #endif
 
-    worldDirect = min(worldDirect, safeMaxLim);
+    worldDirect = guardEnabled ? naApplySoftShoulderColor(worldDirect, inputCeil, 0.65, 0.85) : min(worldDirect, safeMaxLim);
     worldDirect = lerp(worldDirect, lilGray(worldDirect).xxx, mono);
     worldDirect = lerp(worldDirect, float3(1.0, 1.0, 1.0), unlit);
 
-    rescuedGeo = min(rescuedGeo, safeMaxLim);
+    rescuedGeo = guardEnabled ? naApplySoftShoulderColor(rescuedGeo, inputCeil, 0.65, 0.85) : min(rescuedGeo, safeMaxLim);
     rescuedGeo = lerp(rescuedGeo, lilGray(rescuedGeo).xxx, mono);
 
     // Smoothly replace flat _LightMinLimit / shMax pedestal with true per-pixel Geomerics + Soft-Toe scene lighting!
@@ -700,7 +709,7 @@ NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
     return gi;
 }
 
-void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitKeep)
+void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitKeep, float castShadowAtten)
 {
     float crush = saturate(-_NaDarkShadowLift);
     float crushKeep = 1.0 - crush;
@@ -719,7 +728,7 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
     }
 
     float mono = saturate(_MonochromeLighting);
-    float safeMaxLim = clamp(_LightMaxLimit, 0.05, 16.0);
+    float safeMaxLim = naIsFinite1(_LightMaxLimit) ? clamp(_LightMaxLimit, 0.05, 16.0) : 1.0;
     float3 baseN = naGetFacingNormal(naSafeNormalize(fd.N, float3(0.0, 1.0, 0.0)), fd.facing);
     float3 charUpWS = naSafeNormalize(mul((float3x3)LIL_MATRIX_M, float3(0.0, 1.0, 0.0)), float3(0.0, 1.0, 0.0));
     float3 charFwdWS = naSafeNormalize(mul((float3x3)LIL_MATRIX_M, float3(0.0, 0.0, 1.0)), float3(0.0, 0.0, 1.0));
@@ -733,14 +742,18 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
     //   - Bright Daylight Room: high rescuedGeoSH softly keeps shadows airy and luminous (Direct * Ramp + Indirect).
     //   - Dark Neon Room: low rescuedGeoSH keeps unlit shadows deep & moody so realtime colored lights pop.
     //   - Pure Baked Room (bakedOnlyRatio -> 1): full Geomerics SH directional shading with zero double-crush.
-    float indirectFloorWeight = saturate(gi.worldMatched * lerp(0.68, 1.0, gi.bakedOnlyRatio)) * unlitKeep * crushKeep;
+    // Skybox SH does not contain the realtime caster, so it must not fill that shadow back in.
+    float castIndScale = (gi.isBakedFallback > 0.5 && naIsFinite1(castShadowAtten) && castShadowAtten < 0.99)
+        ? lerp(0.38, 1.0, saturate(castShadowAtten))
+        : 1.0;
+    float indirectFloorWeight = saturate(gi.worldMatched * lerp(0.68, 1.0, gi.bakedOnlyRatio)) * unlitKeep * crushKeep * castIndScale;
     if (indirectFloorWeight > 0.001)
     {
         float albedoLum = dot(fd.albedo, float3(0.2126, 0.7152, 0.0722));
         float chromaBoost = shadowMask * 0.34 * lerp(1.0, 0.55, _NaGIFaceCleanliness) * (1.0 - mono);
         float3 purifiedAlbedo = max(lerp(float3(albedoLum, albedoLum, albedoLum), fd.albedo, 1.0 + chromaBoost), 0.0);
         float sculptHold = lerp(lerp(0.76, 0.86, gi.bakedOnlyRatio), 1.0, saturate(fd.shadowmix));
-        float3 targetIndCol = min(purifiedAlbedo * gi.rescuedGeoSH * sculptHold, fd.albedo * safeMaxLim);
+        float3 targetIndCol = min(purifiedAlbedo * gi.rescuedGeoSH * sculptHold, fd.albedo * safeMaxLim) * castIndScale;
         if (naIsFinite3(targetIndCol))
         {
             fd.col.rgb = lerp(fd.col.rgb, max(fd.col.rgb, targetIndCol), indirectFloorWeight);
@@ -779,7 +792,7 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
         shadedCol = lerp(shadedCol, shadedCol * shTint, saturate(bakedStr * faceAtten * sideWeight * shChroma * 0.54));
 
         float3 rawBounce = fd.albedo * dirGain * (bakedStr * faceAtten * sideWeight * 0.92);
-        float3 maxCeil = max(fd.albedo * safeMaxLim * 1.06, shadedCol);
+        float3 maxCeil = max(fd.albedo * safeMaxLim, shadedCol);
         float3 headroom = max(maxCeil - shadedCol, 0.0);
         float3 safeBounce = (rawBounce * headroom) / (headroom + rawBounce + 1e-4);
         fd.col.rgb = max(shadedCol + safeBounce, 0.0);
@@ -845,7 +858,7 @@ void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitK
 
     float3 baseTinted = lerp(fd.col.rgb, tintTarget, tintMix);
     float3 rawLiveBounce = diffuseBounce * 0.80;
-    float3 liveCeil = max(fd.albedo * safeMaxLim * 1.18, baseTinted);
+    float3 liveCeil = max(fd.albedo * safeMaxLim, baseTinted);
     float3 liveHeadroom = max(liveCeil - baseTinted, 0.0);
     float3 safeLiveBounce = (rawLiveBounce * liveHeadroom) / (liveHeadroom + rawLiveBounce + 1e-4);
 
@@ -871,7 +884,7 @@ NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
     return gi;
 }
 
-void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitKeep) {}
+void naApplyRealtimeGIPostShadow(inout lilFragData fd, NaGIData gi, float unlitKeep, float castShadowAtten) {}
 #endif
 
 #endif // LIL_BRP && UNITY_PASS_FORWARDBASE

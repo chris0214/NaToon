@@ -473,7 +473,8 @@ namespace lilToon
             Renderer renderer,
             bool fallbackAllIfNoHairRole = false,
             bool preserveExplicitCustomMode = false,
-            HashSet<Material> forceEnableMaterials = null)
+            HashSet<Material> forceEnableMaterials = null,
+            bool enableHairSpec = true)
         {
             if (renderer == null) return 0;
             int updated = 0;
@@ -498,8 +499,8 @@ namespace lilToon
                     if (specOff || nonUv7Src) continue;
                 }
 
-                Undo.RecordObject(m, "Enable Baked UV7 Hair Specular");
-                if (m.HasProperty("_NaUseHairSpec")) m.SetFloat("_NaUseHairSpec", 1f);
+                Undo.RecordObject(m, enableHairSpec ? "Enable Baked UV7 Hair Specular" : "Set Baked UV7 Hair Normal Source");
+                if (enableHairSpec && m.HasProperty("_NaUseHairSpec")) m.SetFloat("_NaUseHairSpec", 1f);
                 if (m.HasProperty("_NaHairNormalSource")) m.SetFloat("_NaHairNormalSource", 0f); // Auto (uses UV7!)
                 EditorUtility.SetDirty(m);
                 updated++;
@@ -517,8 +518,8 @@ namespace lilToon
                     {
                         continue;
                     }
-                    Undo.RecordObject(m, "Enable Baked UV7 Hair Specular");
-                    if (m.HasProperty("_NaUseHairSpec")) m.SetFloat("_NaUseHairSpec", 1f);
+                    Undo.RecordObject(m, enableHairSpec ? "Enable Baked UV7 Hair Specular" : "Set Baked UV7 Hair Normal Source");
+                    if (enableHairSpec && m.HasProperty("_NaUseHairSpec")) m.SetFloat("_NaUseHairSpec", 1f);
                     if (m.HasProperty("_NaHairNormalSource")) m.SetFloat("_NaHairNormalSource", 0f);
                     EditorUtility.SetDirty(m);
                     updated++;

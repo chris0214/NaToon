@@ -51,8 +51,6 @@ namespace lilToon
         private MaterialProperty _NaRampTermStrength;
         private MaterialProperty _NaRampFaceProtect;
         private MaterialProperty _NaRampGICoupling;
-        private MaterialProperty _NaRampBacklightAtmo;
-        private MaterialProperty _NaRampBacklightColor;
 
         private MaterialProperty _NaUseHeightGrad;
         private MaterialProperty _NaHeightGradBottom;
@@ -226,6 +224,8 @@ namespace lilToon
 
         // 11. Per-Character GT Tonemapping (v4.0)
         private MaterialProperty _NaUseGTTonemap;
+        private MaterialProperty _NaBloomGuardLimit;
+        private static readonly string[] TonemapModeLabels = { "关闭 (0)", "防爆护色·防 Bloom (1，推荐)", "电影感 GT Tonemap (2)" };
         private MaterialProperty _NaGTStrength;
         private MaterialProperty _NaGTLinearStart;
         private MaterialProperty _NaGTContrast;
@@ -280,8 +280,6 @@ namespace lilToon
             _NaRampTermStrength     = FindProperty("_NaRampTermStrength", props, false);
             _NaRampFaceProtect      = FindProperty("_NaRampFaceProtect", props, false);
             _NaRampGICoupling       = FindProperty("_NaRampGICoupling", props, false);
-            _NaRampBacklightAtmo    = FindProperty("_NaRampBacklightAtmo", props, false);
-            _NaRampBacklightColor   = FindProperty("_NaRampBacklightColor", props, false);
 
             _NaUseHeightGrad        = FindProperty("_NaUseHeightGrad", props, false);
             _NaHeightGradBottom     = FindProperty("_NaHeightGradBottom", props, false);
@@ -446,6 +444,7 @@ namespace lilToon
             _NaMetalTopColor        = FindProperty("_NaMetalTopColor", props, false);
 
             _NaUseGTTonemap         = FindProperty("_NaUseGTTonemap", props, false);
+            _NaBloomGuardLimit      = FindProperty("_NaBloomGuardLimit", props, false);
             _NaGTStrength           = FindProperty("_NaGTStrength", props, false);
             _NaGTLinearStart        = FindProperty("_NaGTLinearStart", props, false);
             _NaGTContrast           = FindProperty("_NaGTContrast", props, false);
@@ -592,7 +591,6 @@ namespace lilToon
         private void DrawRampSection()
         {
             bool anyOn = (_NaRampMode != null && _NaRampMode.floatValue > 0.5f)
-                      || (_NaRampBacklightAtmo != null && _NaRampBacklightAtmo.floatValue > 0.001f)
                       || (_NaUseSkinRimSSS != null && _NaUseSkinRimSSS.floatValue > 0.5f);
             if (!NaToonEditorUI.DrawSectionHeader(ref s_FoldRamp, "阴影色带 (Ramp) & 渐变", NaToonEditorUI.AccentRamp, anyOn)) return;
 
@@ -651,19 +649,6 @@ namespace lilToon
                     }
                     DrawProp(_NaRampFaceProtect, "脸部洁净保护 (防低模颊纹)");
                     DrawProp(_NaRampGICoupling, "联动 NaGI 自动切冷暖 Ramp");
-                    EditorGUI.indentLevel--;
-                }
-            }
-
-            if (_NaRampBacklightAtmo != null)
-            {
-                EditorGUILayout.Space(2);
-                bool showBacklightAtmo = _NaRampBacklightAtmo.floatValue > 0.001f;
-                DrawProp(_NaRampBacklightAtmo, "X-Toon 逆光空气透感 (逆光看时暗部清透泛光)");
-                if (showBacklightAtmo)
-                {
-                    EditorGUI.indentLevel++;
-                    DrawProp(_NaRampBacklightColor, "逆光暗部空气色调");
                     EditorGUI.indentLevel--;
                 }
             }
@@ -1234,22 +1219,37 @@ namespace lilToon
 
         private void DrawGTTonemapSection()
         {
-            bool gtOn = _NaUseGTTonemap != null && _NaUseGTTonemap.floatValue > 0.5f;
-            if (!NaToonEditorUI.DrawSectionHeader(ref s_FoldGTTonemap, "GT 护色防爆", NaToonEditorUI.AccentOk, gtOn)) return;
+            if (_NaUseGTTonemap == null) return;
+            int mode = Mathf.Clamp(Mathf.RoundToInt(_NaUseGTTonemap.floatValue), 0, TonemapModeLabels.Length - 1);
+            bool mixed = _NaUseGTTonemap.hasMixedValue;
+            if (!NaToonEditorUI.DrawSectionHeader(ref s_FoldGTTonemap, "高光防爆 & GT 护色", NaToonEditorUI.AccentOk, mixed || mode > 0)) return;
 
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentOk);
-            if (_NaUseGTTonemap != null)
+            bool prevMixed = EditorGUI.showMixedValue;
+            EditorGUI.showMixedValue = mixed;
+            EditorGUI.BeginChangeCheck();
+            int next = EditorGUILayout.Popup("高光处理模式", mixed ? -1 : mode, TonemapModeLabels);
+            EditorGUI.showMixedValue = prevMixed;
+            if (EditorGUI.EndChangeCheck() && next >= 0)
             {
-                if (DrawToggle(_NaUseGTTonemap, "开启角色侧 GT 护色防爆 (强光不死白 · 保留自发光 Bloom)"))
+                m_MaterialEditor.RegisterPropertyChangeUndo("更改高光处理模式");
+                _NaUseGTTonemap.floatValue = next;
+            }
+
+            if (!mixed && mode > 0)
+            {
+                if (mode == 1)
+                    EditorGUILayout.HelpBox("亮度在上限的 0～68% 内原样保留，高光柔和压低，以减少常见 Bloom 阈值下的泛白。自发光 Bloom 完整保留，可用 VRChat 轮盘动画调节材质参数。", MessageType.Info);
+                EditorGUI.indentLevel++;
+                DrawProp(_NaBloomGuardLimit, "防爆高光上限（推荐 0.85～0.92）");
+                if (mode == 2)
                 {
-                    EditorGUILayout.HelpBox("说明：作用于主光/太阳光防爆白，并同步联动单盏局部彩灯的高光护色肩部压缩；多盏彩灯总叠加防爆白请配合第 5 区「多灯防爆白上限」。", MessageType.Info);
-                    EditorGUI.indentLevel++;
                     DrawProp(_NaGTStrength, "护色防爆混合强度");
                     DrawProp(_NaGTLinearStart, "线性保真区上限 (压顶起点)");
                     DrawProp(_NaGTContrast, "中灰微对比度");
-                    DrawProp(_NaGTSatProtect, "动漫高光色度保真 (高=鲜艳 / 低=电影胶片感)");
-                    EditorGUI.indentLevel--;
                 }
+                DrawProp(_NaGTSatProtect, "动漫高光色度保真");
+                EditorGUI.indentLevel--;
             }
             NaToonEditorUI.EndCard();
         }

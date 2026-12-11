@@ -221,48 +221,6 @@ void naApplyHeightGradient(inout lilFragData fd, float unlitKeep)
 }
 
 //------------------------------------------------------------------------------------------------------------------------------
-// X-Toon 2D Backlight Atmosphere (Barla et al., NPAR / ACM)
-// Extends 1D NdotL cel shading with a 2nd camera-to-light backlight axis D = Backlight(V, L):
-//   - Front-lit viewing (dot(V, -L) <= 0): 0% alteration -> keeps full crisp anime shadow depth!
-//   - Backlit viewing (camera looking toward light behind character): lifts shadowed planes with airy
-//     sky/sunset translucency & soft contour scatter (strictly energy-scaled -> 0 in dark rooms!).
-//------------------------------------------------------------------------------------------------------------------------------
-void naApplyXToonBacklightAtmo(inout lilFragData fd, float unlitKeep)
-{
-    float atmoStr = saturate(_NaRampBacklightAtmo) * unlitKeep;
-    if (atmoStr <= 0.001) return;
-
-    float3 safeLight = naIsFinite3(fd.lightColor) ? max(fd.lightColor, 0.0) : float3(0.0, 0.0, 0.0);
-    float lightLum = dot(safeLight, float3(0.2126, 0.7152, 0.0722));
-    float energyGate = smoothstep(0.06, 0.45, lightLum);
-    if (energyGate <= 0.001) return;
-
-    float3 V = naSafeNormalize(fd.V, float3(0.0, 0.0, 1.0));
-    float3 L = naSafeNormalize(fd.L, float3(0.0, 1.0, 0.0));
-    float backAlign = saturate(dot(V, -L) * 0.5 + 0.5);
-    float backAxis = smoothstep(0.46, 0.96, backAlign);
-    if (backAxis <= 0.001) return;
-
-    float shadowSide = 1.0 - saturate(fd.shadowmix);
-    float nvAbs = saturate(fd.nvabs);
-    float contourLift = lerp(0.58, 1.0, pow(1.0 - nvAbs, 1.55));
-
-    float mono = saturate(_MonochromeLighting);
-    float3 atmoTint = naIsFinite3(_NaRampBacklightColor.rgb) ? max(_NaRampBacklightColor.rgb, 0.0) : float3(0.76, 0.84, 1.02);
-    atmoTint = lerp(atmoTint, lilGray(atmoTint).xxx, mono);
-
-    float3 clampedLight = min(safeLight, clamp(_LightMaxLimit, 0.05, 8.0));
-    float3 airyShadowTarget = max(fd.albedo * atmoTint * clampedLight * lerp(0.72, 1.02, contourLift), fd.col.rgb);
-    float blendAmt = saturate(atmoStr * backAxis * energyGate * lerp(0.14, 0.68, shadowSide) * contourLift);
-
-    float3 outCol = lerp(fd.col.rgb, airyShadowTarget, blendAmt);
-    if (naIsFinite3(outCol))
-    {
-        fd.col.rgb = max(outCol, 0.0);
-    }
-}
-
-//------------------------------------------------------------------------------------------------------------------------------
 // Skin 1-NoV Grazing Soft Subsurface Blush (0 NdotL cheek-crease risk)
 // Combines smooth view-grazing contour translucency (calibrated for flattened anime head normals!) with gentle soft
 // shadow-penumbra warmth, using energy-proportional chromatic tint so dim/dark rooms NEVER over-blush!
@@ -312,7 +270,6 @@ void naApplySkinRimSSS(inout lilFragData fd, float unlitKeep)
 #else
 void naApplyFusionShadowRamp(inout lilFragData fd, float giActive, float3 giL0, float3 giDomColor, float bakedOnlyWorldMix, float4 naDecal2nd, float4 naDecal3rd) {}
 void naApplyHeightGradient(inout lilFragData fd, float unlitKeep) {}
-void naApplyXToonBacklightAtmo(inout lilFragData fd, float unlitKeep) {}
 void naApplySkinRimSSS(inout lilFragData fd, float unlitKeep) {}
 #endif
 

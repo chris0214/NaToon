@@ -767,6 +767,18 @@ void naApplySoftShadowPostShadow(inout lilFragData fd, float softCastAtten, floa
         float3 tintedCol = clamp(baseTint * (targetLuma / baseLuma), 0.04, 1.0);
         float darkCrush = saturate(-_NaDarkShadowLift);
         float3 castTint = tintedCol * (1.0 - darkCrush * 0.90);
+        // Carry some of the lit-side highlight compression into the cast tint to preserve contrast.
+        if (naIsBloomGuardEnabled() && naIsFinite3(curCol))
+        {
+            float curPeak = max(curCol.r, max(curCol.g, curCol.b));
+            float guardCeil = naGetBloomGuardCeiling();
+            if (curPeak > guardCeil * 0.68)
+            {
+                float mappedLitPeak = naSoftShoulderScalar(curPeak, guardCeil, 0.68);
+                float contrastComp = clamp(mappedLitPeak / max(curPeak, 1e-4), 0.55, 1.0);
+                castTint *= contrastComp;
+            }
+        }
         float3 shadowedCol = naBlendCastShadowFaceWarmth(curCol, curCol * castTint, mixAmt, mono);
 
         // Cast-Shadow Terminator Warm Subsurface Scattering Red/Coral Edge:

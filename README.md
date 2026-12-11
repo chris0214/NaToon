@@ -23,8 +23,8 @@ NaToon 作为独立扩展存放于 `Assets/NaToon/`，不改动原版 `lilToon`�
 ## 快速开始
 
 1. 从 [Releases](https://github.com/chris0214/NaToon/releases) 下载：
-   - **普通安装**：`NaToon_v4.3.1.unitypackage`（双击导入 Unity）
-   - **VCC / VPM**：`com.natoon.shader-4.3.1.zip`（面向角色端；若要在地图工程中使用 `WorldGI/UdonSharp`，请改用 `.unitypackage` 导入至 `Assets/`）
+   - **普通安装**：`NaToon_v4.5.0.unitypackage`（双击导入 Unity）
+   - **VCC / VPM**：`com.natoon.shader-4.5.0.zip`（面向角色端；若要在地图工程中使用 `WorldGI/UdonSharp`，请改用 `.unitypackage` 导入至 `Assets/`）
 2. 在 Hierarchy 中选中角色根节点，执行顶部菜单 `NaToon / 一键转换选中角色`。工具会把材质克隆到 `Assets/NaToon_Materials/<角色名>/`，不修改原材质与原模型。
 3. 打开菜单 `NaToon / NaToon` 调整参数；顶部「调参目标材质」栏可直接点选单个材质独调，或按住 `Shift`/`Ctrl` 多选。
 4. 上传前展开「上传体检」，确认 7 项检查全部通过后保存场景即可。

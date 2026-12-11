@@ -18,14 +18,11 @@
 //------------------------------------------------------------------------------------------------------------------------------
 float3 naApplyMultiLightSoftKnee(float3 scaledLight, float lim)
 {
+    if (!naIsFinite3(scaledLight)) return 0.0;
     float peak = max(max(scaledLight.r, scaledLight.g), scaledLight.b);
     if (peak <= 1e-5) return float3(0.0, 0.0, 0.0);
-    float safeLim = max(lim, 0.05);
-    float kneeStart = safeLim * 0.62;
-    float kneeSpan = max(safeLim - kneeStart, 1e-4);
-    float compressedPeak = (peak <= kneeStart)
-        ? peak
-        : (kneeStart + kneeSpan * ((peak - kneeStart) / ((peak - kneeStart) + kneeSpan)));
+    float safeLim = naIsFinite1(lim) ? max(lim, 0.05) : 0.95;
+    float compressedPeak = naSoftShoulderScalar(peak, safeLim, 0.62);
     return scaledLight * (compressedPeak / peak);
 }
 
@@ -210,7 +207,7 @@ void naEvaluateSingleLocalLight(
     {
         float rimMask = naComputePunctualRimFactor(positionWS, N, L, V, ndl, faceProt, thruAmt, translucentMode);
         float3 rimTint = saturate(albedo + 0.32);
-        outRim = rimTint * shadowedLight * (rimMask * rimAmt * 0.88);
+        outRim = rimTint * shadowedLight * (rimMask * rimAmt * 0.64);
     }
 }
 
@@ -266,12 +263,14 @@ void naApplyMultiLightForwardAdd(inout lilFragData fd, float addDistAtten, float
         translucentMode, thruAmt, soft, faceProt,
         diffPlusSSS, rimOut, diffFactor);
 
-    float3 outCol = naEvaluateGTForwardAdd((diffPlusSSS + rimOut) * unlitKeep);
-    if (naIsFinite3(outCol))
+    float3 rawOut = (diffPlusSSS + rimOut) * unlitKeep;
+    float3 outCol = max(rawOut, 0.0);
+    float3 downstreamLight = effLightCol * effShadow * unlitKeep;
+    if (naIsFinite3(rawOut) && naIsFinite3(outCol) && naIsFinite3(downstreamLight))
     {
-        fd.col.rgb = max(outCol, 0.0);
+        fd.col.rgb = outCol;
         // Propagate soft-knee & shadow-masked light color so downstream GGX / Metal / Stockings / stock lilReflection specular obeys local shadows once!
-        fd.lightColor = max(effLightCol * effShadow * unlitKeep, 0.0);
+        fd.lightColor = max(downstreamLight, 0.0);
         fd.shadowmix = saturate(diffFactor * effShadow);
         fd.attenuation = 1.0;
     }
@@ -308,7 +307,7 @@ void naApplyVertexLightsPerPixel(inout lilFragData fd, float hasVertexLights, fl
     float thruAmt = translucentMode ? saturate(_NaAddLightThru) : 0.0;
     float soft = saturate(_NaAddLightSoftness);
     float faceProt = saturate(_NaAddLightFaceSoft);
-    float vlGain = max(_VertexLightStrength, 0.0) * 1.18;
+    float vlGain = max(_VertexLightStrength, 0.0);
     if (vlGain <= 1e-4) return;
     float addStr = max(_NaAddLightStrength, 0.0) * vlGain;
     float mono = saturate(_MonochromeLighting);
@@ -369,7 +368,15 @@ void naApplyVertexLightsPerPixel(inout lilFragData fd, float hasVertexLights, fl
     if (sumPeak > 1e-5 && naIsFinite3(totalAdd))
     {
         float3 safeSum = naEvaluateGTForwardAdd(naApplyMultiLightSoftKnee(totalAdd, max(_NaAddLightLimit, 0.2) * 1.25));
-        fd.col.rgb = max(fd.col.rgb + safeSum, 0.0);
+        if (naIsBloomGuardEnabled())
+        {
+            safeSum = max(safeSum, 0.0);
+            float vlCeil = max(naGetBloomGuardCeiling() * 1.08, 0.65);
+            float3 headroom = max(vlCeil - fd.col.rgb, 0.0);
+            safeSum *= headroom / (headroom + safeSum + 1e-4);
+        }
+        float3 outCol = fd.col.rgb + safeSum;
+        if (naIsFinite3(outCol)) fd.col.rgb = max(outCol, 0.0);
     }
 }
 #endif

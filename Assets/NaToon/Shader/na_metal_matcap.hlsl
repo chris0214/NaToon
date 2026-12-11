@@ -117,7 +117,7 @@ void naApplyMetalMatCap(inout lilFragData fd, float giActive, float3 giDomColor,
             topColor = lerp(topColor, lilGray(topColor).xxx, mono);
             lightTint = lerp(lightTint, lilGray(lightTint).xxx, mono);
             float3 rawAddSpec = lerp(fd.albedo * lightTint * specBase * 0.72, topColor, topCut) * lightCol * (max(_NaMetalSpecMul, 0.0) * max(_NaAddLightSpecScale, 0.0) * smoothstep(0.0, 0.16, NoL) * metalMask * 0.85);
-            float3 addSpec = naEvaluateGTForwardAdd(max(rawAddSpec, 0.0)) * alphaMask;
+            float3 addSpec = max(rawAddSpec, 0.0) * alphaMask;
             if (naIsFinite3(addSpec))
             {
                 fd.col.rgb += max(addSpec, 0.0);

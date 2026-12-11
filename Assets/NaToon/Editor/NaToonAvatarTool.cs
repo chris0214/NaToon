@@ -686,10 +686,12 @@ namespace lilToon
             if (isFaceEffect)
             {
                 NaToonStylePresets.ApplyMultiLightBlendMode(dstMat, enableMultiLight: false, recordUndo: false);
+                dstMat.SetFloat("_NaUseGTTonemap", 0f);
             }
             else
             {
-                NaToonStylePresets.ApplyStylePreset(dstMat, NaToonStylePresetId.Balanced, role, recordUndo: false, enableGTTonemapOverride: false);
+                NaToonStylePresets.ApplyStylePreset(dstMat, NaToonStylePresetId.Balanced, role, recordUndo: false,
+                    tonemapModeOverride: 1, bloomGuardLimitOverride: 0.88f);
             }
 
             // 1. Dual-tier Soft Shadow (Eco=1, High=2)
@@ -707,6 +709,11 @@ namespace lilToon
 
             // 3. Screen-Space Equal-Width Rim Light
             dstMat.SetFloat("_NaUseSSRim", (isFaceEffect || isEye) ? 0f : 1f);
+            if (!isFaceEffect && !isEye && dstMat.HasProperty("_UseRim") && dstMat.GetFloat("_UseRim") > 0.5f
+                && (!dstMat.HasProperty("_RimBlendMode") || Mathf.RoundToInt(dstMat.GetFloat("_RimBlendMode")) == 1))
+            {
+                dstMat.SetFloat("_UseRim", 0f);
+            }
             dstMat.SetColor("_NaSSRimColor", isFace
                 ? new Color(1.02f, 0.96f, 0.94f, 0.60f)
                 : new Color(1.00f, 0.99f, 1.02f, 0.78f));
@@ -749,8 +756,8 @@ namespace lilToon
 
             // 5. Real-Time Global Illumination & Multi-Light Interaction
             dstMat.SetFloat("_NaUseRealtimeGI", isFaceEffect ? 0f : 1f);
-            dstMat.SetFloat("_NaWorldLightMatch", isFaceEffect ? 0f : 0.72f);
-            dstMat.SetFloat("_NaDarkShadowLift", isFaceEffect ? 0f : 0.55f);
+            dstMat.SetFloat("_NaWorldLightMatch", isFaceEffect ? 0f : 0.78f);
+            dstMat.SetFloat("_NaDarkShadowLift", isFaceEffect ? 0f : 0.38f);
             dstMat.SetFloat("_NaGIStrength", 0.85f);
             dstMat.SetFloat("_NaGIShadowBounce", 0.70f);
             dstMat.SetFloat("_NaGIFaceCleanliness", isFace ? 0.76f : (isSkin ? 0.42f : 0.18f));
@@ -785,7 +792,8 @@ namespace lilToon
         public static int BakeHairUV7ForAvatar(GameObject root, bool skipAlreadyBaked = true)
         {
             if (root == null) return 0;
-            return BakeHairUV7ForRenderers(root.GetComponentsInChildren<Renderer>(true), skipAlreadyBaked, preserveExplicitCustomMode: false);
+            return BakeHairUV7ForRenderers(root.GetComponentsInChildren<Renderer>(true), skipAlreadyBaked,
+                preserveExplicitCustomMode: false, enableHairSpecOnBaked: true);
         }
 
         public static int BakeHairUV7ForAvatar(GameObject root, bool skipAlreadyBaked, HashSet<Material> newlyConvertedMaterials)
@@ -796,14 +804,16 @@ namespace lilToon
                 root.GetComponentsInChildren<Renderer>(true),
                 skipAlreadyBaked,
                 preserveExplicitCustomMode: preserveExisting,
-                forceEnableMaterials: newlyConvertedMaterials);
+                forceEnableMaterials: newlyConvertedMaterials,
+                enableHairSpecOnBaked: false);
         }
 
         public static int BakeHairUV7ForRenderers(
             IEnumerable<Renderer> renderers,
             bool skipAlreadyBaked = true,
             bool preserveExplicitCustomMode = true,
-            HashSet<Material> forceEnableMaterials = null)
+            HashSet<Material> forceEnableMaterials = null,
+            bool enableHairSpecOnBaked = true)
         {
             if (renderers == null) return 0;
             int bakedCount = 0;
@@ -837,7 +847,8 @@ namespace lilToon
                         r,
                         fallbackAllIfNoHairRole: false,
                         preserveExplicitCustomMode: preserveExplicitCustomMode,
-                        forceEnableMaterials: forceEnableMaterials);
+                        forceEnableMaterials: forceEnableMaterials,
+                        enableHairSpec: enableHairSpecOnBaked);
                     bakedCount++;
                 }
             }

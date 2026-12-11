@@ -644,8 +644,8 @@ namespace lilToon
                     }
                 }
                 EditorGUILayout.EndHorizontal();
-                DrawSyncedSlider("环境光照融入度", bodyRef, activeMats, "_NaWorldLightMatch", 0f, 1f, 0.72f, "Edit WorldLightMatch");
-                DrawSyncedSlider("暗部控制 (-1极黑/+1提亮)", bodyRef, activeMats, "_NaDarkShadowLift", -1f, 1f, 0.55f, "Edit DarkShadowLift");
+                DrawSyncedSlider("环境光照融入度", bodyRef, activeMats, "_NaWorldLightMatch", 0f, 1f, 0.78f, "Edit WorldLightMatch");
+                DrawSyncedSlider("暗部控制 (-1极黑/+1提亮)", bodyRef, activeMats, "_NaDarkShadowLift", -1f, 1f, 0.38f, "Edit DarkShadowLift");
                 DrawSyncedSlider("烘焙探针方向互动", bodyRef, activeMats, "_NaBakedProbeBounce", 0f, 2f, 0.75f, "Edit BakedProbe Bounce");
                 DrawSyncedSlider("3D 体积光 / 探针反弹强度", bodyRef, activeMats, "_NaGIStrength", 0f, 2f, 0.90f, "Edit GI Strength");
                 DrawSyncedSlider("暗部吃场景反色比例", bodyRef, activeMats, "_NaGIShadowBounce", 0f, 1.5f, 0.72f, "Edit GI ShadowBounce");
@@ -669,7 +669,7 @@ namespace lilToon
         }
 
         //======================================================================================================================
-        // 2. Shadow Ramp, X-Toon Backlight, Height Gradient & Skin Soft Blush (ALL parameters exposed)
+        // 2. Shadow Ramp, Height Gradient & Skin Soft Blush
         //======================================================================================================================
         private void DrawRampSection(List<Material> activeMats, List<Material> faceMats, List<Material> skinMats, Material bodyRef)
         {
@@ -678,7 +678,7 @@ namespace lilToon
             if (rampTargets.Count == 0) rampTargets = activeMats;
             Material rRef = rampTargets[0];
 
-            bool anyOn = GetF(rRef, "_NaRampMode", 0f) > 0.5f || GetF(bodyRef, "_NaRampBacklightAtmo", 0f) > 0.001f;
+            bool anyOn = GetF(rRef, "_NaRampMode", 0f) > 0.5f;
             if (!NaToonEditorUI.DrawSectionHeader(ref _foldRamp, "阴影色带 (Ramp) & 渐变", NaToonEditorUI.AccentRamp, anyOn))
                 return;
 
@@ -721,12 +721,6 @@ namespace lilToon
                 if (faceMats.Count > 0)
                     DrawSyncedSlider("脸部洁净保护", faceMats[0], faceMats, "_NaRampFaceProtect", 0f, 1f, 0.82f, "Edit Ramp FaceProtect");
             }
-
-            EditorGUILayout.Space(3);
-            bool showBackAtmoCol = GetF(bodyRef, "_NaRampBacklightAtmo", 0f) > 0.001f;
-            DrawSyncedSlider("X-Toon 逆光空气透感", bodyRef, activeMats, "_NaRampBacklightAtmo", 0f, 1f, 0.35f, "Edit Backlight Atmo");
-            if (showBackAtmoCol)
-                DrawSyncedColor("逆光空气色调", bodyRef, activeMats, "_NaRampBacklightColor", new Color(0.76f, 0.84f, 1.02f, 1f), false, "Edit Backlight Color");
 
             EditorGUILayout.Space(3);
             if (DrawSyncedToggle("开启角色上下三段视觉渐变", bodyRef, activeMats, "_NaUseHeightGrad", true, "Toggle HeightGrad"))
@@ -1173,11 +1167,15 @@ namespace lilToon
         //======================================================================================================================
         // 10. Dual-Color Metal MatCap & GT Tonemap (ALL parameters exposed)
         //======================================================================================================================
+        private static readonly string[] TonemapModeLabels = { "关闭", "防爆护色", "电影 GT" };
+
         private void DrawMetalAndGTSection(List<Material> activeMats, Material bodyRef)
         {
             var mtTargets = activeMats.Where(m => GetF(m, "_NaUseMetalMatCap", 0f) > 0.5f).ToList();
-            bool gtOn = GetF(bodyRef, "_NaUseGTTonemap", 0f) > 0.5f;
-            if (!NaToonEditorUI.DrawSectionHeader(ref _foldMetalGT, "金属 MatCap & GT 防过曝", NaToonEditorUI.AccentOk, mtTargets.Count > 0 || gtOn))
+            const string modeProperty = "_NaUseGTTonemap";
+            var gtTargets = activeMats.Where(m => m != null && m.HasProperty(modeProperty)).ToList();
+            bool gtOn = gtTargets.Any(m => GetF(m, modeProperty, 1f) > 0.5f);
+            if (!NaToonEditorUI.DrawSectionHeader(ref _foldMetalGT, "金属 MatCap & 高光防爆", NaToonEditorUI.AccentOk, mtTargets.Count > 0 || gtOn))
                 return;
 
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentOk);
@@ -1199,13 +1197,27 @@ namespace lilToon
                 DrawSyncedColor("顶层硬切高光色 (HDR)", r, mtTargets, "_NaMetalTopColor", new Color(1.15f, 1.12f, 1.05f, 1f), true, "Edit Metal TopCol");
             }
 
-            EditorGUILayout.Space(5);
-            if (DrawSyncedToggle("角色侧 GT 护色防爆", bodyRef, activeMats, "_NaUseGTTonemap", false, "Toggle GT Tonemap"))
+            if (gtTargets.Count > 0)
             {
-                DrawSyncedSlider("护色混合强度", bodyRef, activeMats, "_NaGTStrength", 0f, 1f, 0.75f, "Edit GT Strength");
-                DrawSyncedSlider("压顶起点 (线性上限)", bodyRef, activeMats, "_NaGTLinearStart", 0.15f, 0.65f, 0.32f, "Edit GT LinearStart");
-                DrawSyncedSlider("中灰微对比度", bodyRef, activeMats, "_NaGTContrast", 0.70f, 1.45f, 1.0f, "Edit GT Contrast");
-                DrawSyncedSlider("高光色度保真", bodyRef, activeMats, "_NaGTSatProtect", 0f, 1f, 0.62f, "Edit GT SatProtect");
+                EditorGUILayout.Space(5);
+                Material gtRef = gtTargets.Contains(bodyRef) ? bodyRef : gtTargets[0];
+                int referenceMode = Mathf.Clamp(Mathf.RoundToInt(GetF(gtRef, modeProperty, 1f)), 0, 2);
+                bool mixed = gtTargets.Any(m => Mathf.Clamp(Mathf.RoundToInt(GetF(m, modeProperty, 1f)), 0, 2) != referenceMode);
+                bool prevMixed = EditorGUI.showMixedValue;
+                EditorGUI.showMixedValue = mixed;
+                int mode = DrawSyncedPopup("高光处理模式", gtRef, gtTargets, modeProperty, TonemapModeLabels, 1, "Edit Anti-Blowout Mode");
+                EditorGUI.showMixedValue = prevMixed;
+                if (!mixed && mode > 0)
+                {
+                    DrawSyncedSlider("防爆高光上限", gtRef, gtTargets, "_NaBloomGuardLimit", 0.55f, 2.0f, 0.88f, "Edit Bloom Guard Limit");
+                    DrawSyncedSlider("动漫高光色度保真", gtRef, gtTargets, "_NaGTSatProtect", 0f, 1f, 0.62f, "Edit GT SatProtect");
+                    if (mode == 2)
+                    {
+                        DrawSyncedSlider("护色混合强度", gtRef, gtTargets, "_NaGTStrength", 0f, 1f, 0.75f, "Edit GT Strength");
+                        DrawSyncedSlider("压顶起点 (线性上限)", gtRef, gtTargets, "_NaGTLinearStart", 0.15f, 0.65f, 0.32f, "Edit GT LinearStart");
+                        DrawSyncedSlider("中灰微对比度", gtRef, gtTargets, "_NaGTContrast", 0.70f, 1.45f, 1.0f, "Edit GT Contrast");
+                    }
+                }
             }
             NaToonEditorUI.EndCard();
         }
@@ -1530,8 +1542,8 @@ namespace lilToon
         {
             int cur = Mathf.Clamp(Mathf.RoundToInt(GetF(refMat, prop, fallback)), 0, options.Length - 1);
             EditorGUI.BeginChangeCheck();
-            int next = EditorGUILayout.Popup(label, cur, options);
-            if (EditorGUI.EndChangeCheck())
+            int next = EditorGUILayout.Popup(label, EditorGUI.showMixedValue ? -1 : cur, options);
+            if (EditorGUI.EndChangeCheck() && next >= 0)
             {
                 foreach (var m in targets)
                 {

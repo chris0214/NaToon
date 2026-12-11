@@ -9,7 +9,7 @@
 //   5. Light-Responsive Colored Dynamic Outline + Punctual Multi-Light Outline Illumination (ForwardBase 4VL + ForwardAdd)
 //   6. Stockings / Sheer Silk View-Denier & Fabric Sheen + Dual-Color Metal MatCap + Hair Kajiya-Kay + Custom GGX Specular
 //   7. Screen-Space Equal-Width Depth Rim Light + World-Space Pitch-Clamped Stencil Hair Cast Shadow
-//   8. Optional Per-Character GT Tonemapping (BEFORE_EMISSION_1ST — preserves 1st/2nd HDR Emission Bloom!)
+//   8. Highlight Bloom Guard / Filmic GT Tonemapping (BEFORE_EMISSION_1ST preserves both HDR emission layers)
 //------------------------------------------------------------------------------------------------------------------------------
 
 //------------------------------------------------------------------------------------------------------------------------------
@@ -314,7 +314,8 @@
             naApplyColoredOutline(fd, naOlLvCache); \
             if (_NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && _NaUseColoredOutline > 0.5) { fd.addLightColor = float3(0.0, 0.0, 0.0); }
         #define BEFORE_DISTANCE_FADE \
-            naApplyOutlineVertexLightsForwardBase(fd, input.naHasVertexLights);
+            naApplyOutlineVertexLightsForwardBase(fd, input.naHasVertexLights); \
+            naApplyOutlineBloomGuard(fd);
     #else
         #define OVERRIDE_OUTLINE_COLOR \
             LIL_GET_OUTLINE_TEX \
@@ -434,9 +435,8 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
             float3 naCleanUnlitDecalCol = fd.col.rgb; \
             fd.shadowmix = min(fd.shadowmix, naSubRtAtten); \
             naApplySSCSPostShadow(fd, naSSCSFactor, naUnlitKeep); \
-            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep); \
+            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep, naSubRtAtten); \
             naApplyHeightGradient(fd, naUnlitKeep); \
-            naApplyXToonBacklightAtmo(fd, naUnlitKeep); \
             if (naUnlitDecalMask > 0.001) { fd.col.rgb = lerp(fd.col.rgb, naCleanUnlitDecalCol, naUnlitDecalMask); } \
             naApplyVertexLightsPerPixel(fd, input.naHasVertexLights, NA_GET_DECAL2ND, NA_GET_DECAL3RD);
         #define BEFORE_BACKLIGHT \
@@ -489,9 +489,8 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
                 naCastEnv = naGetCastShadowEnvironment(fd.positionWS, naLvCache); \
             naApplySoftShadowPostShadow(fd, naSoftCastAtten, naDirRtAtten, naDirBakedOcc, naDirRtFade, fd.origL, naUnlitKeep, naCastEnv.w, naCastEnv.rgb); \
             naApplySSCSPostShadow(fd, naSSCSFactor, naUnlitKeep); \
-            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep); \
+            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep, naSoftCastAtten); \
             naApplyHeightGradient(fd, naUnlitKeep); \
-            naApplyXToonBacklightAtmo(fd, naUnlitKeep); \
             if (naUnlitDecalMask > 0.001) { fd.col.rgb = lerp(fd.col.rgb, naCleanUnlitDecalCol, naUnlitDecalMask); } \
             naApplyVertexLightsPerPixel(fd, input.naHasVertexLights, NA_GET_DECAL2ND, NA_GET_DECAL3RD);
         #define BEFORE_BACKLIGHT \
@@ -510,9 +509,8 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
             naApplyFusionShadowRamp(fd, naGI.active, naGI.L0, naGI.dominantColor, naGI.worldMatched * naGI.bakedOnlyRatio, NA_GET_DECAL2ND, NA_GET_DECAL3RD); \
             float3 naCleanUnlitDecalCol = fd.col.rgb; \
             naApplySSCSPostShadow(fd, naSSCSFactor, naUnlitKeep); \
-            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep); \
+            naApplyRealtimeGIPostShadow(fd, naGI, naUnlitKeep, 1.0); \
             naApplyHeightGradient(fd, naUnlitKeep); \
-            naApplyXToonBacklightAtmo(fd, naUnlitKeep); \
             if (naUnlitDecalMask > 0.001) { fd.col.rgb = lerp(fd.col.rgb, naCleanUnlitDecalCol, naUnlitDecalMask); } \
             naApplyVertexLightsPerPixel(fd, input.naHasVertexLights, NA_GET_DECAL2ND, NA_GET_DECAL3RD);
     #endif
@@ -659,13 +657,16 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
 #endif
 
 //------------------------------------------------------------------------------------------------------------------------------
-// Hook 4: Screen-Space Equal-Width Depth Rim Light & Hook 5: Per-Character GT Tonemap (BEFORE_EMISSION_1ST preserves HDR Emission Bloom!)
+// Hook 4: Screen-Space Equal-Width Depth Rim Light & Hook 5: ForwardBase and ForwardAdd anti-blowout
 //------------------------------------------------------------------------------------------------------------------------------
 #if !defined(LIL_PASS_FORWARDADD)
     #define BEFORE_RIMLIGHT \
         naApplySSRim(fd, naGI.active, naGI.L0, naGI.L1r, naGI.L1g, naGI.L1b, naGI.dominantDirWS, naGI.directionality, naUnlitKeep);
     #define BEFORE_EMISSION_1ST \
         naApplyGTTonemap(fd);
+#else
+    #define BEFORE_DISTANCE_FADE \
+        naApplyForwardAddBloomGuard(fd);
 #endif
 
 #endif // (UNITY_PASS_FORWARDBASE || UNITY_PASS_FORWARDADD) && !LIL_OUTLINE

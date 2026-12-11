@@ -79,8 +79,6 @@
     float _NaRampTermStrength; \
     float _NaRampFaceProtect; \
     float _NaRampGICoupling; \
-    float _NaRampBacklightAtmo; \
-    float4 _NaRampBacklightColor; \
     float _NaUseHeightGrad; \
     float _NaHeightGradBottom; \
     float _NaHeightGradTop; \
@@ -180,6 +178,7 @@
     float _NaMetalTopRange; \
     float4 _NaMetalTopColor; \
     float _NaUseGTTonemap; \
+    float _NaBloomGuardLimit; \
     float _NaGTStrength; \
     float _NaGTLinearStart; \
     float _NaGTContrast; \

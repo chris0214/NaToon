@@ -78,13 +78,10 @@ void naApplyStockingsSpecular(inout lilFragData fd, float unlitKeep)
 
     float alphaMask = naGetTransparentAlphaMask(fd.col.a);
     float3 rawSheen = sheenTint * lightCol * ((silkLobe + microfiber) * shadowGate * max(_NaStockingsSpecStr, 0.0) * lightScale * nonUnlit);
-    #if defined(UNITY_PASS_FORWARDADD)
-        rawSheen = naEvaluateGTForwardAdd(max(rawSheen, 0.0));
-    #endif
-    float3 sheenOut = rawSheen * alphaMask;
-    if (naIsFinite3(sheenOut))
+    float3 sheenOut = max(rawSheen, 0.0) * alphaMask;
+    if (naIsFinite3(rawSheen) && naIsFinite3(sheenOut))
     {
-        fd.col.rgb += max(sheenOut, 0.0);
+        fd.col.rgb += sheenOut;
     }
 }
 
@@ -117,7 +114,7 @@ void naApplyCharlieSheen(inout lilFragData fd, float giActive, float3 giDomDirWS
     if (_NaUseFabricSheen < 0.5 || sheenStr <= 0.001) return;
 
     float alphaMask = naGetTransparentAlphaMask(fd.col.a);
-    if (alphaMask <= 1e-4) return;
+    if (!naIsFinite1(alphaMask) || alphaMask <= 1e-4) return;
 
     float mono = saturate(_MonochromeLighting);
     float3 N = naGetFacingNormal(naSafeNormalize(fd.N, float3(0.0, 1.0, 0.0)), fd.facing);
@@ -138,7 +135,6 @@ void naApplyCharlieSheen(inout lilFragData fd, float giActive, float3 giDomDirWS
         {
             float lobe = naEvaluateCharlieSheenLobe(N, V, L, rough);
             rawVelvet = fabricTint * lightCol * (lobe * sheenStr * max(_NaAddLightSpecScale, 0.0) * 0.62);
-            rawVelvet = naEvaluateGTForwardAdd(max(rawVelvet, 0.0));
         }
     #else
         float3 mainLight = naIsFinite3(fd.lightColor) ? min(max(fd.lightColor, 0.0), _LightMaxLimit) : float3(0.0, 0.0, 0.0);
@@ -156,7 +152,7 @@ void naApplyCharlieSheen(inout lilFragData fd, float giActive, float3 giDomDirWS
             rawVelvet += fabricTint * giCol * (giLobe * giActive * giDirectionality * sheenStr * 0.42);
         }
         // Fold VRChat's 4 Non-Important Vertex Point Lights into Charlie Sheen velvet in dark rooms!
-        float vlGain = max(_VertexLightStrength, 0.0) * 1.18;
+        float vlGain = max(_VertexLightStrength, 0.0);
         if (hasVertexLights > 0.5 && _NaUseMultiLight > 0.5 && _NaAddLightVertexPerPixel > 0.5 && vlGain > 1e-4)
         {
             float3 vDirs[4];
@@ -178,11 +174,19 @@ void naApplyCharlieSheen(inout lilFragData fd, float giActive, float3 giDomDirWS
         }
     #endif
 
-    float3 velvetOut = max(rawVelvet, 0.0) * alphaMask;
-    if (naIsFinite3(velvetOut))
-    {
-        fd.col.rgb += velvetOut;
-    }
+    if (!naIsFinite3(rawVelvet)) return;
+    float3 safeVelvet = max(rawVelvet, 0.0);
+    #if !defined(UNITY_PASS_FORWARDADD)
+        if (naIsBloomGuardEnabled())
+        {
+            float3 unpremulCol = fd.col.rgb / alphaMask;
+            if (!naIsFinite3(unpremulCol)) return;
+            float3 headroom = max(naGetBloomGuardCeiling() * 1.04 - unpremulCol, 0.0);
+            safeVelvet *= headroom / (headroom + safeVelvet + 1e-4);
+        }
+    #endif
+    float3 outCol = fd.col.rgb + safeVelvet * alphaMask;
+    if (naIsFinite3(outCol)) fd.col.rgb = outCol;
 }
 
 #else
