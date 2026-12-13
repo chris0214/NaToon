@@ -4,7 +4,7 @@
 
 NaToon 作为独立扩展存放于 `Assets/NaToon/`，不改动原版 `lilToon`，兼容通过 VCC（`Packages/jp.lilxyzw.liltoon`）或 `.unitypackage`（`Assets/lilToon`）安装的 `lilToon`。
 
-使用了Fable5.2协助进行Debug.
+使用了ChatGPT 6.3 Astra协助进行Debug.
 
 ## 主要功能
 
