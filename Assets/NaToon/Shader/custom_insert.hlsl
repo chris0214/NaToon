@@ -637,6 +637,31 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
 //------------------------------------------------------------------------------------------------------------------------------
 // Hook 3: Stylized Surface Specular Layer (Hair Kajiya-Kay + Dual-Color Metal MatCap + Stockings + Charlie Sheen Velvet + GGX + Skin Blush)
 //------------------------------------------------------------------------------------------------------------------------------
+// Only the premultiplied part may be divided by alpha. Retain the positive
+// contribution of the stock layers, including highlights on a black eye card.
+bool naKeepStockHighlights()
+{
+    if (_NaProtectHighlights > 0.5) return true;
+    #if LIL_RENDER == 2
+        #if defined(LIL_FEATURE_REFLECTION)
+            if (_UseReflection && !_ReflectionApplyTransparency) return true;
+        #endif
+        #if defined(LIL_FEATURE_MATCAP)
+            if (_UseMatCap && !_MatCapApplyTransparency) return true;
+        #endif
+        #if defined(LIL_FEATURE_MATCAP_2ND)
+            if (_UseMatCap2nd && !_MatCap2ndApplyTransparency) return true;
+        #endif
+        #if defined(LIL_FEATURE_RIMLIGHT)
+            if (_UseRim && !_RimApplyTransparency) return true;
+        #endif
+        #if defined(LIL_FEATURE_GLITTER)
+            if (_UseGlitter && !_GlitterApplyTransparency) return true;
+        #endif
+    #endif
+    return false;
+}
+
 #if !defined(LIL_PASS_FORWARDADD)
     #define BEFORE_REFLECTION \
         naApplyHairKajiyaKay(fd, input.naHairBakedData, naGI.active, naGI.dominantDirWS, naGI.dominantColor, naGI.directionality, input.naHasVertexLights, naUnlitKeep); \
@@ -646,14 +671,16 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
         naApplyCustomGGXSpecular(fd, naGI.active, naGI.dominantDirWS, naGI.dominantColor, naGI.directionality, naUnlitKeep); \
         naApplyIBLReflection(fd, naGI.active, naGI.L0, naGI.L1r, naGI.L1g, naGI.L1b, naUnlitKeep); \
         naApplyLTCGI(fd, naUnlitKeep); \
-        naApplySkinRimSSS(fd, naUnlitKeep);
+        naApplySkinRimSSS(fd, naUnlitKeep); \
+        float3 naLitBase = fd.col.rgb;
 #else
     #define BEFORE_REFLECTION \
         naApplyHairKajiyaKay(fd, input.naHairBakedData, 0.0, float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 0.0), 0.0, 0.0, naAddUnlitKeep); \
         naApplyMetalMatCap(fd, 0.0, float3(0.0, 0.0, 0.0), naAddUnlitKeep); \
         naApplyStockingsSpecular(fd, naAddUnlitKeep); \
         naApplyCharlieSheen(fd, 0.0, float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 0.0), 0.0, 0.0, naAddUnlitKeep); \
-        naApplyCustomGGXSpecular(fd, 0.0, float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 0.0), 0.0, naAddUnlitKeep);
+        naApplyCustomGGXSpecular(fd, 0.0, float3(0.0, 1.0, 0.0), float3(0.0, 0.0, 0.0), 0.0, naAddUnlitKeep); \
+        float3 naLitBase = fd.col.rgb;
 #endif
 
 //------------------------------------------------------------------------------------------------------------------------------
@@ -663,10 +690,17 @@ float4 naDecodeHairBakedNormalWS(float2 uv7, float3 normalWS, float3 tangentWS, 
     #define BEFORE_RIMLIGHT \
         naApplySSRim(fd, naGI.active, naGI.L0, naGI.L1r, naGI.L1g, naGI.L1b, naGI.dominantDirWS, naGI.directionality, naUnlitKeep);
     #define BEFORE_EMISSION_1ST \
-        naApplyGTTonemap(fd);
+        float3 naOriginalColor = fd.col.rgb; \
+        float3 naHighlight = naKeepStockHighlights() ? max(fd.col.rgb - naLitBase, 0.0) : 0.0; \
+        fd.col.rgb -= naHighlight; \
+        naApplyGTTonemap(fd); \
+        fd.col.rgb = lerp(naOriginalColor, fd.col.rgb + naHighlight, _NaProtectHighlights > 0.5 ? naUnlitKeep : 1.0);
 #else
     #define BEFORE_DISTANCE_FADE \
-        naApplyForwardAddBloomGuard(fd);
+        float3 naHighlight = naKeepStockHighlights() ? max(fd.col.rgb - naLitBase, 0.0) : 0.0; \
+        fd.col.rgb -= naHighlight; \
+        naApplyForwardAddBloomGuard(fd); \
+        fd.col.rgb += naHighlight;
 #endif
 
 #endif // (UNITY_PASS_FORWARDBASE || UNITY_PASS_FORWARDADD) && !LIL_OUTLINE

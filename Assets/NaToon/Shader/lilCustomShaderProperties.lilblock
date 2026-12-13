@@ -33,7 +33,7 @@
         [lilToggle] _NaSSRimFallbackFresnel ("SS Rim Auto Fresnel Fallback", Int) = 1
 
         [lilToggle] _NaUseHairShadow ("Cast Hair Shadow on Face (Stencil)", Int) = 0
-        [IntRange] _NaHairShadowStencilRef ("Face Stencil Ref", Range(0, 255)) = 86
+        [IntRange] _NaHairShadowStencilRef ("Face Stencil Ref", Range(1, 255)) = 86
         _NaHairShadowColor ("Hair Shadow Tint & Alpha", Color) = (0.76, 0.60, 0.64, 0.66)
         _NaHairShadowOffset ("Hair Shadow Offset (LightX, LightY, ManualX, ManualY)", Vector) = (0.011, 0.013, 0.0, 0.0)
         _NaHairShadowLightFollow ("Hair Shadow Light Follow", Range(0.0, 1.0)) = 0.88
@@ -196,6 +196,7 @@
 
         //----------------------------------------------------------------------------------------------------------------------
         // NaToon v4.0 Per-Character GT Tonemapping (Highlight Color Protection, OFF by Default)
+        [lilToggle] _NaProtectHighlights ("Preserve authored highlights and unlit decals", Int) = 0
         [Enum(Off, 0, Highlight Bloom Guard, 1, Filmic GT Tonemap, 2)] _NaUseGTTonemap ("Anti-Blowout / Tonemap Mode", Int) = 1
         _NaBloomGuardLimit ("Anti-Blowout Highlight Ceiling", Range(0.55, 2.0)) = 0.88
         _NaGTStrength ("GT Tonemap Blend Strength", Range(0.0, 1.0)) = 0.75

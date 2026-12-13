@@ -12,6 +12,14 @@
 
 #if defined(LIL_BRP) && (defined(UNITY_PASS_FORWARDBASE) || defined(UNITY_PASS_FORWARDADD)) && !defined(LIL_OUTLINE)
 
+float naGGXRoughness(float2 uv)
+{
+    float roughness = clamp(_NaGGXRoughness, 0.04, 0.96);
+    if (_NaGGXUseSmoothMap <= 0.001) return roughness;
+    float fromMap = clamp(1.0 - naSampleLilSmoothness(uv), 0.04, 0.96);
+    return lerp(roughness, fromMap, saturate(_NaGGXUseSmoothMap));
+}
+
 float3 naSpectralOilPalette(float phase)
 {
     // Smooth cosine iridescent palette (warm gold -> coral -> magenta -> cyan -> pearl)
@@ -40,12 +48,7 @@ void naApplyCustomGGXSpecular(inout lilFragData fd, float giActive, float3 giDom
     #endif
 
     // Optional modulation from stock lilToon _SmoothnessTex * _Smoothness (unified Editor/Build formula)
-    float effRoughness = clamp(_NaGGXRoughness, 0.04, 0.96);
-    if (_NaGGXUseSmoothMap > 0.001)
-    {
-        float mapRough = clamp(1.0 - naSampleLilSmoothness(fd.uvMain), 0.04, 0.96);
-        effRoughness = lerp(effRoughness, mapRough, saturate(_NaGGXUseSmoothMap));
-    }
+    float effRoughness = naGGXRoughness(fd.uvMain);
 
     float3 H = naSafeNormalize(L + V, N);
     float NoH = saturate(dot(N, H));

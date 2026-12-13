@@ -187,7 +187,11 @@ void naEvaluateSingleLocalLight(
     // Local-Light Cast-Shadow Terminator Warm SSS Edge (in Solid Mode when this local lamp casts a real shadow!):
     // Strictly spectral-conserving (multiplies by real effLightCol so white/warm lamps show warm coral penumbra while cyan lamps stay pure cyan!).
     float3 castEdgeOut = float3(0.0, 0.0, 0.0);
-    if (!translucentMode && effShadStr > 0.01 && _NaCastShadowEdgeSSS > 0.001 && rawShadow < 0.995)
+    // A baked occlusion channel is not a realtime penumbra. The mixed factor alone
+    // cannot identify which part came from the shadow map, so skip ambiguous lights.
+    #if defined(UNITY_PASS_FORWARDADD) && (defined(SHADOWS_DEPTH) || defined(SHADOWS_CUBE) || defined(SHADOWS_SCREEN))
+    if (dot(unity_OcclusionMaskSelector, unity_OcclusionMaskSelector) < 0.001 &&
+        !translucentMode && effShadStr > 0.01 && _NaCastShadowEdgeSSS > 0.001 && rawShadow < 0.995)
     {
         float rawPen = saturate(rawShadow * (1.0 - rawShadow) * 4.0);
         float shpPen = saturate(shapedShadow * (1.0 - shapedShadow) * 4.0);
@@ -198,6 +202,7 @@ void naEvaluateSingleLocalLight(
         castEdgeOut = albedo * edgeTint * effLightCol * (penRibbon * _NaCastShadowEdgeSSS * effShadStr * faceEdgeDamp * 0.56);
     }
 
+    #endif
     outDiffusePlusSSS = diffuseOut + transOut + castEdgeOut;
 
     // Per-Light Punctual Equal-Width Depth Rim (or Fresnel blend)
@@ -316,7 +321,9 @@ void naApplyVertexLightsPerPixel(inout lilFragData fd, float hasVertexLights, fl
     float3 accumCol = float3(0.0, 0.0, 0.0);
     float3 accumSpec = float3(0.0, 0.0, 0.0);
     bool doSpec = (_NaUseGGXSpec > 0.5 && _NaGGXStrength > 0.001 && _NaAddLightSpecScale > 0.001);
-    float effRough = clamp(_NaGGXRoughness, 0.04, 0.96);
+    float effRough = 0.5;
+    if (doSpec) effRough = naGGXRoughness(fd.uvMain);
+    float3 coreCol = lerp(_NaGGXCoreColor.rgb, lilGray(_NaGGXCoreColor.rgb).xxx, mono);
     float ggxAlpha = max(0.0025, effRough * effRough * max(_NaGGXScale, 0.05));
     float ggxAlpha2 = ggxAlpha * ggxAlpha;
     float NoV = saturate(abs(dot(N, V)));
@@ -357,7 +364,7 @@ void naApplyVertexLightsPerPixel(inout lilFragData fd, float hasVertexLights, fl
                 float ggxRatio = ggxAlpha2 / max(denom, 1e-7);
                 float normGGX = saturate(ggxRatio * ggxRatio);
                 float specShape = pow(max(normGGX, 1e-5), max(_NaGGXFalloff, 0.2));
-                accumSpec += _NaGGXCoreColor.rgb * metalTint * effCol * (specShape * specFresnel * smoothstep(0.0, 0.16, NoL) * _NaGGXStrength * _NaAddLightSpecScale * 0.85);
+                accumSpec += coreCol * metalTint * effCol * (specShape * specFresnel * smoothstep(0.0, 0.16, NoL) * _NaGGXStrength * _NaAddLightSpecScale * 0.85);
             }
         }
     }

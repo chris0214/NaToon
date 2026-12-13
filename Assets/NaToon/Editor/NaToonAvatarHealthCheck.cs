@@ -26,6 +26,10 @@ namespace lilToon
         public readonly List<AnimationClip> RevertingSwapClips = new List<AnimationClip>();
         public int ExpectedHairStencilRef = 86;
         public int MaxFaceStencilQueue = -1;
+        public bool MissingFaceReceiver;
+        public readonly List<Renderer> OccupiedUV7 = new List<Renderer>();
+        public bool CanReplaceFakeShadow => MaxFaceStencilQueue >= 0 && BadFaceStencilMats.Count == 0 &&
+            BadHairStencilMats.Count == 0 && BadHairShadowQueueMats.Count == 0 && HairShadowDepthQueueConflictMats.Count == 0;
 
         public int FixableIssueCategoryCount =>
             (MultiLightDesyncMats.Count > 0 ? 1 : 0) +
@@ -33,11 +37,11 @@ namespace lilToon
             ((BadFaceStencilMats.Count > 0 || BadHairStencilMats.Count > 0 || BadHairShadowQueueMats.Count > 0) ? 1 : 0) +
             (ActiveFakeShadows.Count > 0 ? 1 : 0) +
             (UnbakedHairRenderers.Count > 0 ? 1 : 0) +
-            (SrgbShiftImporters.Count > 0 ? 1 : 0) +
             (RevertingSwapClips.Count > 0 ? 1 : 0);
 
         public int ManualWarningCategoryCount =>
-            HairShadowDepthQueueConflictMats.Count > 0 ? 1 : 0;
+            (MissingFaceReceiver ? 1 : 0) + (OccupiedUV7.Count > 0 ? 1 : 0) +
+            (SrgbShiftImporters.Count > 0 ? 1 : 0) + (HairShadowDepthQueueConflictMats.Count > 0 ? 1 : 0);
     }
 
     /// <summary>
@@ -115,6 +119,7 @@ namespace lilToon
                     }
                 }
                 rpt.MaxFaceStencilQueue = maxFaceQueue;
+                rpt.MissingFaceReceiver = maxFaceQueue < 0;
                 foreach (var hm in hairMats)
                 {
                     if (GetF(hm, "_NaUseHairShadow", 0f) > 0.5f)
@@ -147,15 +152,12 @@ namespace lilToon
             {
                 // Only flag legacy lilToon FakeShadow materials when NaToon Stencil Hair Shadow is active
                 // and the material actually exposes lilToon visibility/mask properties that can be safely disabled.
-                if (anyHairShadowOn)
+                if (anyHairShadowOn && !rpt.MissingFaceReceiver && rpt.HairShadowDepthQueueConflictMats.Count == 0)
                 {
                     rpt.ActiveFakeShadows.AddRange(
                         avatarRoot.GetComponentsInChildren<Renderer>(true)
                             .SelectMany(r => r.sharedMaterials)
-                            .Where(m => NaToonAvatarTool.IsLilToonFakeShadowMaterial(m)
-                                && (m.HasProperty("_Invisible") || m.HasProperty("_ColorMask"))
-                                && (!m.HasProperty("_Invisible") || m.GetFloat("_Invisible") < 0.5f)
-                                && (!m.HasProperty("_ColorMask") || m.GetFloat("_ColorMask") > 0.5f))
+                            .Where(NaToonAvatarTool.IsActiveFakeShadow)
                             .Distinct());
                 }
 
@@ -169,7 +171,8 @@ namespace lilToon
                     if (!rendererWantsUV7) continue;
 
                     Mesh mesh = NaToonHairNormalBaker.GetSharedMesh(r);
-                    if (mesh != null && !NaToonHairNormalBaker.HasBakedUV7SphericalNormals(mesh))
+                    if (NaToonHairNormalBaker.HasUV7Conflict(r, mesh)) rpt.OccupiedUV7.Add(r);
+                    else if (mesh != null && !NaToonHairNormalBaker.HasBakedUV7SphericalNormals(mesh))
                         rpt.UnbakedHairRenderers.Add(r);
                 }
 
@@ -237,12 +240,7 @@ namespace lilToon
                 // Only bake the specifically unbaked hair renderers so manually proxy-baked / tuned hair meshes are NEVER overwritten!
                 NaToonAvatarTool.BakeHairUV7ForRenderers(rpt.UnbakedHairRenderers, skipAlreadyBaked: true);
             }
-            foreach (var imp in rpt.SrgbShiftImporters)
-            {
-                if (imp == null) continue;
-                imp.sRGBTexture = false;
-                imp.SaveAndReimport();
-            }
+            // Texture importer settings are shared by every user of that asset. Warn only.
             if (rpt.RevertingSwapClips.Count > 0 && avatarRoot != null)
             {
                 // Non-destructive animation-only remap: preserves EVERY tuned NaToon material & GUID untouched!
@@ -315,7 +313,9 @@ namespace lilToon
 
         internal static bool IsStencilHairShadowFaceCandidate(Material m, int targetStencilRef)
         {
-            if (m == null) return false;
+            if (m == null || !m.HasProperty("_StencilRef") || targetStencilRef <= 0 || targetStencilRef > 255) return false;
+            int writeMask = Mathf.RoundToInt(GetF(m, "_StencilWriteMask", 255f));
+            if ((writeMask & targetStencilRef) != targetStencilRef) return false;
             string lower = m.name.ToLowerInvariant();
             if (lower.Contains("brow") || lower.Contains("lash") ||
                 lower.Contains("mouth") || lower.Contains("teeth") || lower.Contains("tongue") ||

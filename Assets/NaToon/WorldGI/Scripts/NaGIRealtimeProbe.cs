@@ -43,6 +43,7 @@ namespace NaToon.WorldGI
         private RenderTexture _shRT0;
         private RenderTexture _shRT1;
         private bool _pingPong;
+        private bool _captureValid;
         private Material _integratorMat;
         private int _frameCounter;
         private int _lastEditModeStateHash;
@@ -271,7 +272,14 @@ namespace NaToon.WorldGI
         public void ForceCaptureNow(bool instant = true)
         {
             if (!Application.isPlaying && IsEditorBusy()) return;
+            bool resetHistory = !_captureValid || _probeCube == null || !_probeCube.IsCreated() ||
+                _shRT0 == null || !_shRT0.IsCreated() || _shRT1 == null || !_shRT1.IsCreated();
+            _captureValid = false;
+            Shader.SetGlobalFloat(IdEnabled, 0f);
+            Shader.SetGlobalFloat(IdUseTex, 0f);
+            var previousCube = _probeCube;
             EnsureResources();
+            instant |= resetHistory || previousCube != _probeCube;
             if (_probeCam == null || _integratorMat == null) return;
             if (_probeCube == null || !_probeCube.IsCreated() || _probeCube.width <= 0 || _probeCube.height <= 0) return;
             if (_shRT0 == null || !_shRT0.IsCreated() || _shRT1 == null || !_shRT1.IsCreated()) return;
@@ -307,8 +315,7 @@ namespace NaToon.WorldGI
             try
             {
                 // Prevent probe capture from recursively reading its own previous GI frame
-                Shader.SetGlobalFloat(IdEnabled, 0f);
-                _probeCam.RenderToCubemap(_probeCube, 63);
+                if (!_probeCam.RenderToCubemap(_probeCube, 63)) return;
             }
             finally
             {
@@ -324,7 +331,6 @@ namespace NaToon.WorldGI
 
             RenderTexture prevRT = _pingPong ? _shRT1 : _shRT0;
             RenderTexture nextRT = _pingPong ? _shRT0 : _shRT1;
-            _pingPong = !_pingPong;
 
             _integratorMat.SetTexture("_ProbeCube", _probeCube);
             _integratorMat.SetTexture("_PrevSH", prevRT);
@@ -332,8 +338,10 @@ namespace NaToon.WorldGI
             _integratorMat.SetFloat("_Gain", probeGain);
 
             RenderTexture activeBefore = RenderTexture.active;
-            Graphics.Blit(null, nextRT, _integratorMat, 0);
-            RenderTexture.active = activeBefore;
+            try { Graphics.Blit(null, nextRT, _integratorMat, 0); }
+            finally { RenderTexture.active = activeBefore; }
+            _pingPong = !_pingPong;
+            _captureValid = true;
 
             PushGlobals(p, nextRT);
         }
@@ -341,7 +349,7 @@ namespace NaToon.WorldGI
         private void PushGlobalsOnly()
         {
             RenderTexture curRT = _pingPong ? _shRT1 : _shRT0;
-            if (curRT == null || !curRT.IsCreated())
+            if (!_captureValid || curRT == null || !curRT.IsCreated() || _probeCube == null || !_probeCube.IsCreated())
             {
                 ForceCaptureNow(instant: true);
                 return;
@@ -447,6 +455,7 @@ namespace NaToon.WorldGI
 
         private void ReleaseResources()
         {
+            _captureValid = false;
             if (!s_AppQuitting) ClearGlobalBindings();
             if (_probeCube != null) { _probeCube.Release(); DestroySafe(_probeCube); _probeCube = null; }
             if (_shRT0 != null)     { _shRT0.Release();     DestroySafe(_shRT0);     _shRT0 = null; }

@@ -52,6 +52,19 @@
             float _AsUnlit;
             float _MonochromeLighting;
 
+            float _IDMaskFrom, _IDMaskIsBitmap, _IDMaskControlsDissolve;
+            float _IDMask1, _IDMask2, _IDMask3, _IDMask4, _IDMask5, _IDMask6, _IDMask7, _IDMask8;
+            float _IDMaskPrior1, _IDMaskPrior2, _IDMaskPrior3, _IDMaskPrior4;
+            float _IDMaskPrior5, _IDMaskPrior6, _IDMaskPrior7, _IDMaskPrior8;
+            float _IDMaskIndex1, _IDMaskIndex2, _IDMaskIndex3, _IDMaskIndex4;
+            float _IDMaskIndex5, _IDMaskIndex6, _IDMaskIndex7, _IDMaskIndex8;
+            float _UDIMDiscardCompile, _UDIMDiscardMode, _UDIMDiscardUV;
+            float _UDIMDiscardRow0_0, _UDIMDiscardRow0_1, _UDIMDiscardRow0_2, _UDIMDiscardRow0_3;
+            float _UDIMDiscardRow1_0, _UDIMDiscardRow1_1, _UDIMDiscardRow1_2, _UDIMDiscardRow1_3;
+            float _UDIMDiscardRow2_0, _UDIMDiscardRow2_1, _UDIMDiscardRow2_2, _UDIMDiscardRow2_3;
+            float _UDIMDiscardRow3_0, _UDIMDiscardRow3_1, _UDIMDiscardRow3_2, _UDIMDiscardRow3_3;
+
+            float _NaHairShadowStencilRef;
             float _NaUseHairShadow;
             float _NaHairShadowUpClamp;
             float4 _NaHairShadowColor;
@@ -77,6 +90,14 @@
             {
                 float4 vertex : POSITION;
                 float2 uv : TEXCOORD0;
+                float2 uv1 : TEXCOORD1;
+                float2 uv2 : TEXCOORD2;
+                float2 uv3 : TEXCOORD3;
+                float uv4 : TEXCOORD4;
+                float uv5 : TEXCOORD5;
+                float uv6 : TEXCOORD6;
+                float uv7 : TEXCOORD7;
+                uint vertexID : SV_VertexID;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
@@ -86,6 +107,7 @@
                 float2 uvRaw : TEXCOORD0;
                 float lightVis : TEXCOORD1;
                 float3 posOS : TEXCOORD2;
+                float3 maskData : TEXCOORD3; // UDIM UV, dissolve flags
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -102,6 +124,32 @@
                 return (lenSq > 1e-8) ? (v * rsqrt(lenSq)) : fallback;
             }
 
+            bool naHairDiscardTile(float2 uv)
+            {
+                if (any(uv < 0.0) || any(uv >= 4.0)) return false;
+                float4 row = uv.y < 1.0 ? float4(_UDIMDiscardRow0_0, _UDIMDiscardRow0_1, _UDIMDiscardRow0_2, _UDIMDiscardRow0_3)
+                           : uv.y < 2.0 ? float4(_UDIMDiscardRow1_0, _UDIMDiscardRow1_1, _UDIMDiscardRow1_2, _UDIMDiscardRow1_3)
+                           : uv.y < 3.0 ? float4(_UDIMDiscardRow2_0, _UDIMDiscardRow2_1, _UDIMDiscardRow2_2, _UDIMDiscardRow2_3)
+                                        : float4(_UDIMDiscardRow3_0, _UDIMDiscardRow3_1, _UDIMDiscardRow3_2, _UDIMDiscardRow3_3);
+                float tile = uv.x < 1.0 ? row.x : uv.x < 2.0 ? row.y : uv.x < 3.0 ? row.z : row.w;
+                return tile > 0.001;
+            }
+
+            bool naHairMaskedID(uint id, float4 lo, float4 hi)
+            {
+                if (_IDMaskIsBitmap > 0.5)
+                {
+                    uint bits = (uint)(dot(round(lo), float4(1,2,4,8)) + dot(round(hi), float4(16,32,64,128)));
+                    return id != 0 && (id & bits) == id;
+                }
+                int4 a = int4(_IDMaskIndex1, _IDMaskIndex2, _IDMaskIndex3, _IDMaskIndex4);
+                int4 b = int4(_IDMaskIndex5, _IDMaskIndex6, _IDMaskIndex7, _IDMaskIndex8);
+                int key = (int)id;
+                float4 m0 = (key >= a) * (key < int4(a.yzw, b.x));
+                float4 m1 = (key >= b) * float4(key < b.y, key < b.z, key < b.w, 1);
+                return dot(lo, m0) + dot(hi, m1) != 0;
+            }
+
             naHairV2F vertHairShadow(naHairAppdata v)
             {
                 naHairV2F o;
@@ -109,12 +157,55 @@
                 UNITY_INITIALIZE_OUTPUT(naHairV2F, o);
                 UNITY_INITIALIZE_VERTEX_OUTPUT_STEREO(o);
 
-                if (_NaUseHairShadow < 0.5 || _Invisible > 0.5)
+                if (_NaUseHairShadow < 0.5 || _NaHairShadowStencilRef < 0.5 || _Invisible > 0.5)
                 {
                     o.pos = float4(0.0, 0.0, 0.0, 0.0);
                     o.uvRaw = float2(0.0, 0.0);
                     o.lightVis = 0.0;
                     return o;
+                }
+
+                o.maskData.z = 1.0;
+                if (_UDIMDiscardCompile > 0.5)
+                {
+                    o.maskData.xy = _UDIMDiscardUV < 0.5 ? v.uv : _UDIMDiscardUV < 1.5 ? v.uv1 :
+                                    _UDIMDiscardUV < 2.5 ? v.uv2 : v.uv3;
+                    if (_UDIMDiscardMode < 0.5 && naHairDiscardTile(o.maskData.xy))
+                    {
+                        o.pos = asfloat(0x7fc00000u).xxxx;
+                        return o;
+                    }
+                }
+                float4 lo = float4(_IDMask1, _IDMask2, _IDMask3, _IDMask4);
+                float4 hi = float4(_IDMask5, _IDMask6, _IDMask7, _IDMask8);
+                if (any(lo) || any(hi) || _IDMaskControlsDissolve > 0.5)
+                {
+                    // D3D11 vertex inputs require statically addressed semantics.
+                    uint id = v.vertexID;
+                    switch ((int)_IDMaskFrom)
+                    {
+                        case 0: id = (uint)v.uv.x;  break;
+                        case 1: id = (uint)v.uv1.x; break;
+                        case 2: id = (uint)v.uv2.x; break;
+                        case 3: id = (uint)v.uv3.x; break;
+                        case 4: id = (uint)v.uv4;   break;
+                        case 5: id = (uint)v.uv5;   break;
+                        case 6: id = (uint)v.uv6;   break;
+                        case 7: id = (uint)v.uv7;   break;
+                    }
+                    bool hidden = naHairMaskedID(id, lo, hi);
+                    if (_IDMaskControlsDissolve > 0.5)
+                    {
+                        bool prior = naHairMaskedID(id, float4(_IDMaskPrior1, _IDMaskPrior2, _IDMaskPrior3, _IDMaskPrior4),
+                                                        float4(_IDMaskPrior5, _IDMaskPrior6, _IDMaskPrior7, _IDMaskPrior8));
+                        o.maskData.z = hidden == prior ? 0.0 : (prior ? 3.0 : 1.0);
+                        hidden = hidden && prior;
+                    }
+                    if (hidden)
+                    {
+                        o.pos = asfloat(0x7fc00000u).xxxx;
+                        return o;
+                    }
                 }
 
                 float3 posWS = mul(unity_ObjectToWorld, v.vertex).xyz;
@@ -341,6 +432,7 @@
             fixed4 fragHairShadow(naHairV2F i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
+                if (_UDIMDiscardCompile > 0.5 && _UDIMDiscardMode > 0.5 && naHairDiscardTile(i.maskData.xy)) discard;
                 float2 uvMain = naHairCalcMainUV(i.uvRaw, _MainTex_ST, _MainTex_ScrollRotate);
                 float alpha = tex2D(_MainTex, uvMain).a * _Color.a;
                 if (_AlphaMaskMode > 0.5)
@@ -351,7 +443,12 @@
                     else if (_AlphaMaskMode < 3.5) alpha = saturate(alpha + maskVal);
                     else                           alpha = saturate(alpha - maskVal);
                 }
-                alpha *= naHairEvalDissolveMask(i.uvRaw, i.posOS);
+                uint flags = (uint)round(i.maskData.z);
+                if ((flags & 1u) != 0)
+                {
+                    float visible = naHairEvalDissolveMask(i.uvRaw, i.posOS);
+                    alpha *= (flags & 2u) != 0 ? 1.0 - visible : visible;
+                }
                 clip(alpha - _NaHairShadowCutoff);
                 float alphaOpacity = saturate(alpha);
                 float strength = saturate(_NaHairShadowColor.a * alphaOpacity * i.lightVis * (1.0 - saturate(_AsUnlit)));

@@ -48,6 +48,8 @@ namespace NaToon.WorldGI
         private int _frame;
         private bool _crtQueued;
         private bool _crtReady;
+        private RenderTexture _queuedCube;
+        private CustomRenderTexture _queuedIntegrator;
         private VRCPlayerApi[] _players = new VRCPlayerApi[32];
         private VRCPlayerApi[] _nearest = new VRCPlayerApi[8];
         private float[] _nearestDistSq = new float[8];
@@ -118,13 +120,24 @@ namespace NaToon.WorldGI
         {
             EnsurePropertyIds();
             VRCPlayerApi local = Networking.LocalPlayer;
-            if (local == null || !local.IsValid()) return;
+            if (local == null || !local.IsValid())
+            {
+                ResetProbeState();
+                VRCShader.SetGlobalFloat(_idCapCount, 0f);
+                return;
+            }
 
             // 1. Live Local Probe -> Double-Buffered GPU CRT SH Integrator (guarded against uninitialized/uncreated RTs)
             if (probeCamera != null && probeCubemap != null && shIntegratorCRT != null
                 && probeCubemap.width > 0 && probeCubemap.height > 0
                 && shIntegratorCRT.width > 0 && shIntegratorCRT.height > 0)
             {
+                if (_queuedCube != probeCubemap || _queuedIntegrator != shIntegratorCRT ||
+                    !probeCubemap.IsCreated() || !shIntegratorCRT.IsCreated())
+                {
+                    _crtQueued = false;
+                    _crtReady = false;
+                }
                 if (!probeCubemap.IsCreated()) probeCubemap.Create();
                 if (!shIntegratorCRT.IsCreated()) shIntegratorCRT.Create();
                 if (!probeCubemap.IsCreated() || !shIntegratorCRT.IsCreated())
@@ -150,7 +163,14 @@ namespace NaToon.WorldGI
                         if (probeCamera.RenderToCubemap(probeCubemap, 63))
                         {
                             shIntegratorCRT.Update(1);
+                            _queuedCube = probeCubemap;
+                            _queuedIntegrator = shIntegratorCRT;
                             _crtQueued = true;
+                        }
+                        else
+                        {
+                            _crtQueued = false;
+                            _crtReady = false;
                         }
                     }
                     _frame++;

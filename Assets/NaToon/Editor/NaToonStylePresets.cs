@@ -168,7 +168,8 @@ namespace lilToon
 
             if ((!isGlasses && !isBrow && n.Contains("eye")) ||
                 HasAnyToken(tokens, "lash", "lashes") || n.Contains("eyelash") ||
-                n.Contains("iris") || n.Contains("pupil") || (!isHairToken && n.Contains("highlight")) ||
+                n.Contains("iris") || n.Contains("pupil") || n.Contains("hitomi") ||
+                (!isHairToken && (n.Contains("highlight") || n.Contains("hilight") || raw.Contains("ハイライト") || raw.Contains("高光"))) ||
                 raw.Contains("目") || raw.Contains("瞳") || raw.Contains("まつ") || raw.Contains("眼") || raw.Contains("睫"))
                 return NaToonMaterialRole.Eye;
 
@@ -577,7 +578,7 @@ namespace lilToon
             SetF(mat, "_NaIBLStrength", isMetal ? 0.55f : 0.35f);
             SetF(mat, "_NaIBLRoughness", isMetal ? 0.22f : 0.44f);
             SetF(mat, "_NaIBLMetallic", isMetal ? 0.72f : 0.08f);
-            SetF(mat, "_NaIBLUseLilMaps", 0f);
+            // Preserve the artist-selected IBL map weight.
 
             // Real-Time Multi-Light v4.3 (Punctual Depth Rim, 4-Vertex-Light Per-Pixel, Falloff Focus, Shadowless Translucent, Pseudo-SSS & Spec Boost)
             ApplyMultiLightBlendMode(mat, enableMultiLight: enableMultiLightOverride ?? true, recordUndo: false);
@@ -697,10 +698,53 @@ namespace lilToon
                 bloomGuardLimitOverride: keepBloomLimit);
         }
 
-        /// <summary>
-        /// Single source of truth for resetting a NaToon material to stock lilToon A/B comparison baseline.
-        /// Shared by both NaToonAcceptanceWindow (Studio) and NaToonInspector.
-        /// </summary>
+        // Screen-space rim cannot reproduce stock rim textures or their per-pixel masks.
+        internal static bool PreserveStockRim(Material m, NaToonMaterialRole role)
+        {
+            return m.HasProperty("_UseRim") && m.GetFloat("_UseRim") > 0.5f &&
+                (role == NaToonMaterialRole.Face || role == NaToonMaterialRole.Eye ||
+                 (m.HasProperty("_RimColorTex") && m.GetTexture("_RimColorTex") != null));
+        }
+
+        public static void ApplyQualityTier(Material m, int shadowMode, bool enable)
+        {
+            if (m == null) return;
+            var role = DetectRole(m);
+            if (role == NaToonMaterialRole.Effect) return;
+            Undo.RecordObject(m, "NaToon Quality Tier");
+            bool shadows = enable && role != NaToonMaterialRole.Eye;
+            SetF(m, "_NaSoftShadowMode", shadows ? shadowMode : 0f);
+            // Quality changes must not overwrite the per-material contact shadow toggle.
+            if (!shadows) SetF(m, "_NaUseSSCS", 0f);
+            SetF(m, "_NaUseSSRim", shadows && !PreserveStockRim(m, role) ? 1f : 0f);
+            SetF(m, "_NaUseRealtimeGI", enable ? 1f : 0f);
+            EditorUtility.SetDirty(m);
+        }
+
+        // Explicit upgrade only. Re-running conversion must never reset an existing tuned clone.
+        public static bool ProtectEyeHighlights(Material m)
+        {
+            if (m == null || !m.HasProperty("_NaProtectHighlights")) return false;
+            var role = DetectRole(m);
+            if (role != NaToonMaterialRole.Eye && role != NaToonMaterialRole.Face) return false;
+            Undo.RecordObject(m, "Protect NaToon Eye Highlights");
+            SetF(m, "_NaProtectHighlights", 1f);
+            var source = NaToonAvatarTool.FindOriginalMaterial(m);
+            if (source != null && source.HasProperty("_UseRim") && source.GetFloat("_UseRim") > 0.5f)
+                SetF(m, "_UseRim", 1f);
+            if (PreserveStockRim(m, role)) SetF(m, "_NaUseSSRim", 0f);
+            if (role == NaToonMaterialRole.Eye)
+            {
+                foreach (var property in new[] { "_NaUseGTTonemap", "_NaSoftShadowMode", "_NaUseSSCS",
+                    "_NaUseSSRim", "_NaRampMode", "_NaUseHeightGrad", "_NaUseHairShadow", "_NaUseHairSpec",
+                    "_NaUseGGXSpec", "_NaUseFabricSheen", "_NaUseSkinRimSSS", "_NaUseMetalMatCap" })
+                    SetF(m, property, 0f);
+            }
+            EditorUtility.SetDirty(m);
+            return true;
+        }
+
+        // Only disable NaToon effects. Source shader settings are not a reversible preset.
         public static void DisableAllNaToonFeatures(Material m, bool recordUndo = true)
         {
             if (m == null) return;
@@ -943,7 +987,7 @@ namespace lilToon
             if (imp == null || !imp.sRGBTexture) return;
 
             EditorGUILayout.HelpBox(
-                $"Shift 噪波图「{tex.name}」当前开启了 sRGB (Color Texture)，在线性空间会把中性灰 0.5 压暗到 0.214，导致天使环整体偏位。建议关闭 sRGB。",
+                $"Shift 噪波图「{tex.name}」当前开启了 sRGB (Color Texture)，在线性空间会把中性灰 0.5 压暗到 0.214，导致天使环整体偏位。修改会影响所有引用这张图的材质。共享贴图请先复制并重新指定。",
                 MessageType.Warning);
             if (GUILayout.Button("一键改为线性灰度 (关闭 sRGB 并重新导入)"))
             {

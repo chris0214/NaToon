@@ -380,6 +380,7 @@ namespace lilToon
                         SceneView.RepaintAll();
                         string skipHint = report.SkippedSpecialMaterials.Count > 0 ? $"，保留 {report.SkippedSpecialMaterials.Count} 个特殊材质" : "";
                         string animHint = report.RemappedAnimationClipCount > 0 ? $"，重映射 {report.RemappedAnimationClipCount} 个动画" : "";
+                        if (report.RemainingSwapClipCount > 0) animHint += $"，仍有 {report.RemainingSwapClipCount} 个动画需检查";
                         _statusNotice = $"已无损转换「{_targetAvatar.name}」（{report.ConvertedMaterialCount} 材质，烘焙 {baked} 头发{skipHint}{animHint}）。";
                     }
                 }
@@ -412,6 +413,12 @@ namespace lilToon
             }
             EditorGUILayout.EndHorizontal();
 
+            if (GUILayout.Button(new GUIContent("保护眼睛高光（仅眼睛和脸部）", "眼睛关闭压亮和附加阴影，脸部保留原高光层。有源材质时恢复作者开启的边缘光。可撤销。")))
+            {
+                int count = targetMats.Count(NaToonStylePresets.ProtectEyeHighlights);
+                _statusNotice = count > 0 ? $"已保护 {count} 个眼睛或脸部材质的高光。" : "请先将对应材质的部位设为眼睛或脸部。";
+                SceneView.RepaintAll();
+            }
             DrawMaterialTargetScopeBar(allMats, targetMats, isCustomScope);
             NaToonEditorUI.EndCard();
         }
@@ -645,7 +652,6 @@ namespace lilToon
                 }
                 EditorGUILayout.EndHorizontal();
                 DrawSyncedSlider("环境光照融入度", bodyRef, activeMats, "_NaWorldLightMatch", 0f, 1f, 0.78f, "Edit WorldLightMatch");
-                DrawSyncedSlider("暗部控制 (-1极黑/+1提亮)", bodyRef, activeMats, "_NaDarkShadowLift", -1f, 1f, 0.38f, "Edit DarkShadowLift");
                 DrawSyncedSlider("烘焙探针方向互动", bodyRef, activeMats, "_NaBakedProbeBounce", 0f, 2f, 0.75f, "Edit BakedProbe Bounce");
                 DrawSyncedSlider("3D 体积光 / 探针反弹强度", bodyRef, activeMats, "_NaGIStrength", 0f, 2f, 0.90f, "Edit GI Strength");
                 DrawSyncedSlider("暗部吃场景反色比例", bodyRef, activeMats, "_NaGIShadowBounce", 0f, 1.5f, 0.72f, "Edit GI ShadowBounce");
@@ -657,6 +663,7 @@ namespace lilToon
             }
 
             EditorGUILayout.Space(4);
+            DrawSyncedSlider("暗部控制 (也影响局部灯光和反射)", bodyRef, activeMats, "_NaDarkShadowLift", -1f, 1f, 0.38f, "Edit DarkShadowLift");
             bool ltcgiOn = DrawSyncedToggle("开启 LTCGI 实时屏幕", bodyRef, activeMats, "_NaUseLTCGI", true, "Toggle LTCGI");
             if (ltcgiOn)
             {
@@ -751,7 +758,8 @@ namespace lilToon
         private void DrawSoftShadowAndSSCSSection(List<Material> activeMats, List<Material> faceMats, Material bodyRef, bool isCustomScope)
         {
             int curShMode = Mathf.RoundToInt(GetF(bodyRef, "_NaSoftShadowMode", 0f));
-            bool sscsOn = GetF(bodyRef, "_NaUseSSCS", 0f) > 0.5f;
+            int sscsCount = activeMats.Count(m => GetF(m, "_NaUseSSCS", 0f) > 0.5f);
+            bool sscsOn = sscsCount > 0;
             string badge = curShMode == 2 ? "高画质" : (curShMode == 1 ? "省电" : (sscsOn ? "仅SSCS" : "已关闭"));
             if (!NaToonEditorUI.DrawSectionHeader(ref _foldShadow, "软阴影 & 接触阴影 (SSCS)", NaToonEditorUI.AccentShadow, curShMode > 0 || sscsOn, badge))
                 return;
@@ -822,14 +830,23 @@ namespace lilToon
             DrawSyncedSlider("投射阴影暗部提纯 (防发灰)", bodyRef, activeMats, "_NaCastShadowSatPurify", 0f, 1.2f, 0.48f, "Edit CastShadow SatPurify");
 
             EditorGUILayout.Space(3);
-            if (DrawSyncedToggle("开启微距接触自阴影 (SSCS)", bodyRef, activeMats, "_NaUseSSCS", true, "Toggle SSCS"))
+            bool mixedSSCS = sscsOn && sscsCount < activeMats.Count;
+            string scope = isCustomScope ? "已选材质" : "全身";
+            EditorGUILayout.LabelField($"{scope} · {sscsCount}/{activeMats.Count} 个材质开启接触阴影", NaToonEditorUI.MiniMutedStyle);
+            bool previousMixed = EditorGUI.showMixedValue;
+            EditorGUI.showMixedValue = mixedSSCS;
+            // In a mixed selection, clicking the toggle turns off the enabled subset first.
+            var sscsRef = mixedSSCS ? activeMats.First(m => GetF(m, "_NaUseSSCS", 0f) > 0.5f) : bodyRef;
+            bool showSSCS = DrawSyncedToggle("开启微距接触自阴影 (SSCS)", sscsRef, activeMats, "_NaUseSSCS", false, "Toggle SSCS");
+            EditorGUI.showMixedValue = previousMixed;
+            if (showSSCS)
             {
-                DrawSyncedSlider("微距自阴影强度", bodyRef, activeMats, "_NaSSCSStrength", 0f, 1f, 0.65f, "Edit SSCS Strength");
-                DrawSyncedSlider("偏顶视角混合 (无太阳也出影)", bodyRef, activeMats, "_NaSSCSViewBias", 0f, 1f, 0.40f, "Edit SSCS ViewBias");
-                DrawSyncedColor("微距自阴影色调", bodyRef, activeMats, "_NaSSCSColor", new Color(0.48f, 0.46f, 0.68f, 1f), false, "Edit SSCS Color");
-                DrawSyncedSlider("探测距离 (米)", bodyRef, activeMats, "_NaSSCSLength", 0.01f, 0.2f, 0.06f, "Edit SSCS Length");
-                DrawSyncedSlider("深度厚度窗口 (米)", bodyRef, activeMats, "_NaSSCSThickness", 0.005f, 0.08f, 0.025f, "Edit SSCS Thickness");
-                DrawSyncedSlider("防自遮挡偏移 (Bias)", bodyRef, activeMats, "_NaSSCSBias", 0.0005f, 0.02f, 0.003f, "Edit SSCS Bias");
+                DrawSyncedSlider("微距自阴影强度", sscsRef, activeMats, "_NaSSCSStrength", 0f, 1f, 0.65f, "Edit SSCS Strength");
+                DrawSyncedSlider("偏顶视角混合 (无太阳也出影)", sscsRef, activeMats, "_NaSSCSViewBias", 0f, 1f, 0.40f, "Edit SSCS ViewBias");
+                DrawSyncedColor("微距自阴影色调", sscsRef, activeMats, "_NaSSCSColor", new Color(0.48f, 0.46f, 0.68f, 1f), false, "Edit SSCS Color");
+                DrawSyncedSlider("探测距离 (米)", sscsRef, activeMats, "_NaSSCSLength", 0.01f, 0.2f, 0.06f, "Edit SSCS Length");
+                DrawSyncedSlider("深度厚度窗口 (米)", sscsRef, activeMats, "_NaSSCSThickness", 0.005f, 0.08f, 0.025f, "Edit SSCS Thickness");
+                DrawSyncedSlider("防自遮挡偏移 (Bias)", sscsRef, activeMats, "_NaSSCSBias", 0.0005f, 0.02f, 0.003f, "Edit SSCS Bias");
             }
             NaToonEditorUI.EndCard();
         }
@@ -1388,7 +1405,7 @@ namespace lilToon
             }
             if (fixable == 0 && manualWarnings == 0)
             {
-                NaToonEditorUI.DrawCallout("VRChat 上传体检：全部 7 项通过，可直接上传。", NaCalloutKind.Success);
+                NaToonEditorUI.DrawCallout("当前未发现 NaToon 配置问题。上传前仍请在游戏中确认效果。", NaCalloutKind.Success);
             }
             else
             {
@@ -1413,9 +1430,11 @@ namespace lilToon
                 {
                     lines.Add($"• [需手动处理] 脸部队列（{rpt.MaxFaceStencilQueue}）≥ 2500 而头发队列 ≤ 2500（{rpt.HairShadowDepthQueueConflictMats.Count} 个）：自动拉高头发会使其从相机深度纹理消失，建议先将脸部队列改回 ≤ 2499");
                 }
+                if (rpt.MissingFaceReceiver) lines.Add($"• 刘海投影缺少可写入模板 {expRef} 的脸部，请检查部位、写入遮罩和自定义模板。");
+                if (rpt.OccupiedUV7.Count > 0) lines.Add($"• {rpt.OccupiedUV7.Count} 个网格的 UV7 已占用，请改用非 UV7 法线来源。");
                 if (rpt.ActiveFakeShadows.Count > 0) lines.Add($"• 残留旧版 FakeShadow（{rpt.ActiveFakeShadows.Count} 个）");
                 if (rpt.UnbakedHairRenderers.Count > 0) lines.Add($"• 头发尚未烘焙 UV7（{rpt.UnbakedHairRenderers.Count} 个）");
-                if (rpt.SrgbShiftImporters.Count > 0) lines.Add($"• Shift 贴图误开 sRGB（{string.Join("、", rpt.SrgbShiftTexNames)}）");
+                if (rpt.SrgbShiftImporters.Count > 0) lines.Add($"• [需手动确认] Shift 贴图开启 sRGB，共享贴图请先复制（{string.Join("、", rpt.SrgbShiftTexNames)}）");
                 if (rpt.RevertingSwapClips.Count > 0) lines.Add($"• 换装动画仍引用原版 lilToon 材质（{rpt.RevertingSwapClips.Count} 个剪辑）");
 
                 NaToonEditorUI.DrawCallout(string.Join("\n", lines), NaCalloutKind.Warning);
@@ -1426,9 +1445,8 @@ namespace lilToon
                     NaToonAvatarHealthCheck.ApplyAllAutoFixes(_targetAvatar, rpt, hairMats);
                     _healthCacheDirty = true;
                     SceneView.RepaintAll();
-                    _statusNotice = manualWarnings > 0
-                        ? $"已自动修复 {fixable} 项；另有 {manualWarnings} 项队列与深度冲突需手动处理。"
-                        : $"已自动修复 {fixable} 项配置，保存场景即可上传。";
+                    var after = NaToonAvatarHealthCheck.RunAvatarHealthCheck(_targetAvatar, allMats, hairMats, faceMats);
+                    _statusNotice = $"修复后复查，剩余 {after.FixableIssueCategoryCount} 类配置问题，{after.ManualWarningCategoryCount} 类需手动确认。";
                 }
                 if (GUILayout.Button("重新检测", GUILayout.Width(68f), GUILayout.Height(23f)))
                 {
@@ -1624,12 +1642,7 @@ namespace lilToon
         {
             foreach (var m in activeMats)
             {
-                Undo.RecordObject(m, "NaToon Quality Tier");
-                SetF(m, "_NaSoftShadowMode", shadowMode);
-                SetF(m, "_NaUseSSCS", enableAll ? 1f : 0f);
-                SetF(m, "_NaUseSSRim", enableAll ? 1f : 0f);
-                SetF(m, "_NaUseRealtimeGI", enableAll ? 1f : 0f);
-                EditorUtility.SetDirty(m);
+                NaToonStylePresets.ApplyQualityTier(m, shadowMode, enableAll);
             }
             foreach (var hm in hairMats)
             {
@@ -1651,7 +1664,7 @@ namespace lilToon
             SceneView.RepaintAll();
             _statusNotice = isCustomScope
                 ? $"已关闭 {activeMats.Count} 个选中材质的 NaToon 特效。"
-                : "已关闭全部 NaToon 特效（原版对照状态）。";
+                : "已关闭 NaToon 特效。原材质的模板、边缘光等设置请在源材质上对照。";
         }
 
         public static int CalibrateHeightRangeForAvatar(GameObject avatarRoot, IEnumerable<Material> mats)

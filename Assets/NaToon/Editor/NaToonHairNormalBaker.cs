@@ -106,8 +106,9 @@ namespace lilToon
             Mesh currentMesh = GetSharedMesh(_targetRenderer);
             if (currentMesh != null)
             {
-                bool hasUV7 = HasBakedUV7SphericalNormals(currentMesh);
-                string status = hasUV7
+                bool conflict = HasUV7Conflict(_targetRenderer, currentMesh);
+                bool hasUV7 = !conflict && HasBakedUV7SphericalNormals(currentMesh);
+                string status = conflict ? "UV7 已被占用，无法用于头发烘焙。" : hasUV7
                     ? $"已检测到有效的 UV7 烘焙球形法线（{currentMesh.name} · {currentMesh.vertexCount} 顶点）"
                     : $"尚未烘焙 UV7 球形法线（{currentMesh.name} · {currentMesh.vertexCount} 顶点）";
                 NaToonEditorUI.DrawCallout(status, hasUV7 ? NaCalloutKind.Success : NaCalloutKind.Warning);
@@ -195,6 +196,20 @@ namespace lilToon
             return null;
         }
 
+        public static bool HasUV7Conflict(Renderer renderer, Mesh mesh)
+        {
+            if (renderer == null || mesh == null) return false;
+            foreach (var m in renderer.sharedMaterials)
+                if (m != null && m.HasProperty("_IDMaskFrom") && Mathf.RoundToInt(m.GetFloat("_IDMaskFrom")) == 7)
+                    return true;
+            if (!mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord7)) return false;
+            // UV data alone cannot establish ownership (even arbitrary UVs can look like encoded normals).
+            string path = AssetDatabase.GetAssetPath(mesh);
+            return !path.StartsWith(BakedMeshFolder + "/", System.StringComparison.OrdinalIgnoreCase) ||
+                   !path.EndsWith("_HairUV7.asset", System.StringComparison.OrdinalIgnoreCase) ||
+                   !HasBakedUV7SphericalNormals(mesh);
+        }
+
         public static bool HasBakedUV7SphericalNormals(Mesh mesh)
         {
             if (mesh == null) return false;
@@ -245,6 +260,11 @@ namespace lilToon
             if (srcMesh == null)
             {
                 statusMessage = "目标 Renderer 上没有 Mesh。";
+                return null;
+            }
+            if (HasUV7Conflict(renderer, srcMesh))
+            {
+                statusMessage = $"已跳过「{srcMesh.name}」。UV7 有其他数据或已供 ID 遮罩使用，请改用非 UV7 法线来源。";
                 return null;
             }
             if (Application.isPlaying && !srcMesh.isReadable)
@@ -425,7 +445,8 @@ namespace lilToon
             Animator parentAnim = renderer.GetComponentInParent<Animator>(true);
             Transform ownerRoot = parentAnim != null ? parentAnim.transform : renderer.transform.root;
 
-            if (isRebakingExistingAsset && !IsMeshSharedWithOtherRenderer(renderer, ownerRoot, srcMesh))
+            if (isRebakingExistingAsset && !IsMeshSharedWithOtherRenderer(renderer, ownerRoot, srcMesh)
+                && !NaToonAvatarTool.HasSavedSceneOrPrefabReference(normalizedSrcPath))
             {
                 canOverwriteInPlace = true;
                 return normalizedSrcPath;

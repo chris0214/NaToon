@@ -295,6 +295,11 @@ namespace lilToon
             NaToonConversionReport report = null)
         {
             if (root == null || matMap == null) return 0;
+            if (report != null)
+            {
+                report.RemappedControllerCount = report.RemappedAnimationClipCount = 0;
+                report.RemainingSwapClipCount = FindMaterialSwapClipsRevertingToStock(root).Count;
+            }
 
             var slots = CollectAvatarControllerSlots(root);
             if (slots.Count == 0) return 0;
@@ -374,7 +379,7 @@ namespace lilToon
 
                 if (!remappedControllerCache.TryGetValue(slot.Controller, out RuntimeAnimatorController replacementCtrl))
                 {
-                    replacementCtrl = CloneControllerWithRemappedClips(slot.Controller, remappedClipCache, normAnimFolder, usedCtrlPaths);
+                    replacementCtrl = CloneControllerWithRemappedClips(root, slot.Controller, remappedClipCache, normAnimFolder, usedCtrlPaths);
                     if (replacementCtrl == null) continue;
                     remappedControllerCache[slot.Controller] = replacementCtrl;
                 }
@@ -401,12 +406,20 @@ namespace lilToon
                 }
             }
 
+            // A generated file is not a successful remap until it is reachable from the avatar.
+            var bound = new HashSet<RuntimeAnimatorController>(CollectAvatarControllerSlots(root)
+                .Select(s => s.Controller).Where(c => c != null));
+            var boundClips = new HashSet<AnimationClip>(bound.SelectMany(c => c.animationClips));
+            int applied = remappedClipCache.Values.Count(c => boundClips.Contains(c));
+            int remaining = FindMaterialSwapClipsRevertingToStock(root).Count;
             if (report != null)
             {
-                report.RemappedAnimationClipCount = remappedClipCache.Count;
-                report.RemappedControllerCount = remappedControllerCache.Count;
+                report.RemappedAnimationClipCount = applied;
+                report.RemappedControllerCount = remappedControllerCache.Values.Count(c => bound.Contains(c));
+                report.RemainingSwapClipCount = remaining;
             }
-            return remappedClipCache.Count;
+            if (remaining > 0) Debug.LogWarning($"[NaToon] 仍有 {remaining} 个换装动画引用原材质，请检查绑定的控制器。");
+            return applied;
         }
 
         //----------------------------------------------------------------------------------------------------------------------
@@ -478,47 +491,24 @@ namespace lilToon
                     if (!needsRemap) continue;
 
                     string normClipsFolder = clipsFolder.Replace('\\', '/').TrimEnd('/');
-                    string normSrcClipPath = AssetDatabase.GetAssetPath(srcClip)?.Replace('\\', '/') ?? "";
-                    string clipPath;
-                    if (!string.IsNullOrEmpty(normSrcClipPath) &&
-                        normSrcClipPath.StartsWith(normClipsFolder + "/", StringComparison.OrdinalIgnoreCase) &&
-                        normSrcClipPath.EndsWith("_NaToon.anim", StringComparison.OrdinalIgnoreCase))
+                    // Reuse only a byte-identical generated copy for the same source and mapping.
+                    string clipTag = NaToonAvatarTool.ComputeShortSourceTag(srcClip, srcClip.name);
+                    string safeClip = NaToonAvatarTool.SanitizeAssetName(srcClip.name);
+                    var referenced = new HashSet<Material>(matBindings
+                        .SelectMany(b => AnimationUtility.GetObjectReferenceCurve(srcClip, b) ?? Array.Empty<ObjectReferenceKeyframe>())
+                        .Select(k => k.value).OfType<Material>());
+                    string stamp = RemapStamp(srcClip, matMap.Where(p => referenced.Contains(p.Key)));
+                    string clipPath = ReserveOutputPath($"{normClipsFolder}/{safeClip}_{clipTag}", "anim", usedClipPaths,
+                        stamp, out AnimationClip reusable);
+                    if (reusable != null)
                     {
-                        clipPath = normSrcClipPath;
-                        usedClipPaths.Add(clipPath);
+                        remappedClipCache[srcClip] = reusable;
+                        continue;
                     }
-                    else
-                    {
-                        string clipTag = NaToonAvatarTool.ComputeShortSourceTag(srcClip, srcClip.name);
-                        string safeClip = NaToonAvatarTool.SanitizeAssetName(srcClip.name);
-                        clipPath = $"{normClipsFolder}/{safeClip}_{clipTag}_NaToon.anim";
-                        int dedupe = 2;
-                        while (usedClipPaths.Contains(clipPath))
-                        {
-                            clipPath = $"{normClipsFolder}/{safeClip}_{clipTag}_{dedupe}_NaToon.anim";
-                            dedupe++;
-                        }
-                        usedClipPaths.Add(clipPath);
-                    }
-
-                    AnimationClip dstClip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
-                    if (dstClip != null)
-                    {
-                        Undo.RecordObject(dstClip, "Update Remapped NaToon AnimationClip");
-                        if (dstClip != srcClip)
-                        {
-                            string keptName = dstClip.name;
-                            EditorUtility.CopySerialized(srcClip, dstClip);
-                            dstClip.name = keptName;
-                        }
-                    }
-                    else
-                    {
-                        dstClip = UnityEngine.Object.Instantiate(srcClip);
-                        dstClip.name = Path.GetFileNameWithoutExtension(clipPath);
-                        AssetDatabase.CreateAsset(dstClip, clipPath);
-                        dstClip = AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath);
-                    }
+                    var dstClip = UnityEngine.Object.Instantiate(srcClip);
+                    dstClip.name = Path.GetFileNameWithoutExtension(clipPath);
+                    AssetDatabase.CreateAsset(dstClip, clipPath);
+                    if (AssetDatabase.LoadAssetAtPath<AnimationClip>(clipPath) != dstClip) continue;
 
                     foreach (var b in matBindings)
                     {
@@ -537,6 +527,7 @@ namespace lilToon
                     }
 
                     EditorUtility.SetDirty(dstClip);
+                    StampOutput(dstClip, stamp);
                     remappedClipCache[srcClip] = dstClip;
                 }
             }
@@ -545,6 +536,7 @@ namespace lilToon
         }
 
         private static RuntimeAnimatorController CloneControllerWithRemappedClips(
+            GameObject avatarRoot,
             RuntimeAnimatorController srcCtrl,
             Dictionary<AnimationClip, AnimationClip> remappedClipCache,
             string normAnimFolder,
@@ -584,7 +576,12 @@ namespace lilToon
 
             string normSrcCtrlPath = srcCtrlPath.Replace('\\', '/');
             string dstCtrlPath;
+            string stamp = null;
             if (srcCtrl is AnimatorController &&
+                AssetDatabase.GetLabels(baseAC).Contains(GeneratedControllerLabel) &&
+                !NaToonAvatarTool.HasSavedSceneOrPrefabReference(normSrcCtrlPath) &&
+                !UnityEngine.Object.FindObjectsOfType<Animator>(true).Any(a =>
+                    a.runtimeAnimatorController == baseAC && !a.transform.IsChildOf(avatarRoot.transform)) &&
                 normSrcCtrlPath.StartsWith(normAnimFolder + "/", StringComparison.OrdinalIgnoreCase) &&
                 normSrcCtrlPath.EndsWith("_NaToon.controller", StringComparison.OrdinalIgnoreCase))
             {
@@ -596,38 +593,23 @@ namespace lilToon
             {
                 string ctrlTag = NaToonAvatarTool.ComputeShortSourceTag(srcCtrl, srcCtrl.name);
                 string safeCtrl = NaToonAvatarTool.SanitizeAssetName(srcCtrl.name);
-                dstCtrlPath = $"{normAnimFolder}/{safeCtrl}_{ctrlTag}_NaToon.controller";
-                int dedupe = 2;
-                while (usedCtrlPaths.Contains(dstCtrlPath))
-                {
-                    dstCtrlPath = $"{normAnimFolder}/{safeCtrl}_{ctrlTag}_{dedupe}_NaToon.controller";
-                    dedupe++;
-                }
-                usedCtrlPaths.Add(dstCtrlPath);
-            }
-
-            bool inPlaceRemappedCtrl = string.Equals(normSrcCtrlPath, dstCtrlPath.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase);
-            if (!inPlaceRemappedCtrl)
-            {
                 AssetDatabase.SaveAssetIfDirty(baseAC);
-                if (AssetDatabase.LoadAssetAtPath<AnimatorController>(dstCtrlPath) != null)
+                var referenced = new HashSet<AnimationClip>(baseAC.animationClips);
+                stamp = RemapStamp(srcCtrl, effectiveClipMap.Where(p => referenced.Contains(p.Key)));
+                dstCtrlPath = ReserveOutputPath($"{normAnimFolder}/{safeCtrl}_{ctrlTag}", "controller", usedCtrlPaths,
+                    stamp, out AnimatorController reusable);
+                if (reusable != null) return reusable;
+                if (!OverwriteControllerPreservingGuid(srcCtrlPath, dstCtrlPath, normAnimFolder))
                 {
-                    // Always preserve destination .meta / GUID (including when srcCtrlPath lives in Packages/ / Library/PackageCache!).
-                    if (!OverwriteControllerPreservingGuid(srcCtrlPath, dstCtrlPath, normAnimFolder))
-                    {
-                        Debug.LogError($"[NaToon] 无损更新 AnimatorController 失败（已保留原目标资产）：{srcCtrlPath} -> {dstCtrlPath}");
-                        return null;
-                    }
-                }
-                else if (!AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath))
-                {
-                    Debug.LogError($"[NaToon] 复制 AnimatorController 失败：{srcCtrlPath} -> {dstCtrlPath}");
+                    Debug.LogError($"[NaToon] 无法安全复制控制器，已保留现有文件 {dstCtrlPath}");
                     return null;
                 }
             }
 
             AnimatorController dstAC = AssetDatabase.LoadAssetAtPath<AnimatorController>(dstCtrlPath);
             if (dstAC == null) return null;
+            if (dstAC != baseAC)
+                AssetDatabase.SetLabels(dstAC, AssetDatabase.GetLabels(dstAC).Union(new[] { GeneratedControllerLabel }).ToArray());
 
             string normDstCtrlPath = dstCtrlPath.Replace('\\', '/');
             var clonedBlendTrees = new Dictionary<BlendTree, BlendTree>();
@@ -653,48 +635,72 @@ namespace lilToon
             if (layersChanged) dstAC.layers = layers;
 
             EditorUtility.SetDirty(dstAC);
+            if (dstAC != baseAC) StampOutput(dstAC, stamp);
             return dstAC;
         }
 
-        internal static bool OverwriteControllerPreservingGuid(string srcCtrlPath, string dstCtrlPath, string normAnimFolder)
+        private const string GeneratedControllerLabel = "NaToonGeneratedControllerV5";
+
+        private static string RemapStamp<T>(UnityEngine.Object source, IEnumerable<KeyValuePair<T, T>> mapping)
+            where T : UnityEngine.Object
         {
-            string dstAbs = Path.GetFullPath(dstCtrlPath);
-            if (!File.Exists(dstAbs)) return false;
-
-            // Copy via AssetDatabase.CopyAsset into a sibling staging asset so Unity natively resolves Packages/ (PackageCache),
-            // embedded packages, and Assets/ paths, then swap raw bytes in place without EVER deleting dstCtrlPath or its .meta!
-            string tempPath = AssetDatabase.GenerateUniqueAssetPath($"{normAnimFolder}/__NaToonStageCtrl.controller");
-            if (!AssetDatabase.CopyAsset(srcCtrlPath, tempPath))
+            string path = AssetDatabase.GetAssetPath(source);
+            if (string.IsNullOrEmpty(path) || EditorUtility.IsDirty(source)) return null;
+            var entries = new List<string>();
+            foreach (var pair in mapping)
             {
-                return false;
+                string from = NaToonAvatarTool.ComputeSourceAssetKey(pair.Key);
+                string to = NaToonAvatarTool.ComputeSourceAssetKey(pair.Value);
+                if (string.IsNullOrEmpty(from) || string.IsNullOrEmpty(to)) return null;
+                entries.Add(from + "=" + to);
             }
+            entries.Sort(StringComparer.Ordinal);
+            return "NaToonRemapV5_" + Hash128.Compute(NaToonAvatarTool.ComputeSourceAssetKey(source) + "|" +
+                AssetDatabase.GetAssetDependencyHash(path) + "|" + string.Join("|", entries));
+        }
 
-            try
-            {
-                string tempAbs = Path.GetFullPath(tempPath);
-                if (!File.Exists(tempAbs)) return false;
+        // Store the stamp in .meta (labels), outside the file whose contents it covers.
+        private static string OutputLabel(string path, string stamp)
+            => stamp + "_" + Hash128.Compute(File.ReadAllBytes(path));
 
-                FileAttributes dstAttr = File.GetAttributes(dstAbs);
-                if ((dstAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, dstAttr & ~FileAttributes.ReadOnly);
-                File.Copy(tempAbs, dstAbs, overwrite: true);
-                FileAttributes copiedAttr = File.GetAttributes(dstAbs);
-                if ((copiedAttr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dstAbs, copiedAttr & ~FileAttributes.ReadOnly);
-            }
-            catch (Exception ex)
+        private static void StampOutput(UnityEngine.Object output, string stamp)
+        {
+            if (stamp == null) return;
+            AssetDatabase.SaveAssetIfDirty(output);
+            string label = OutputLabel(AssetDatabase.GetAssetPath(output), stamp);
+            AssetDatabase.SetLabels(output, AssetDatabase.GetLabels(output).Where(l => !l.StartsWith("NaToonRemapV5_"))
+                .Append(label).ToArray());
+        }
+
+        private static string ReserveOutputPath<T>(string stem, string extension, HashSet<string> reserved,
+            string stamp, out T reusable) where T : UnityEngine.Object
+        {
+            reusable = null;
+            for (int i = 1; ; i++)
             {
-                Debug.LogError($"[NaToon] 覆盖控制器文件字节失败：{ex.Message}");
-                return false;
-            }
-            finally
-            {
-                if (!string.IsNullOrEmpty(tempPath) && AssetDatabase.LoadMainAssetAtPath(tempPath) != null)
+                string suffix = i == 1 ? "" : "_" + i;
+                string path = $"{stem}{suffix}_NaToon.{extension}";
+                if (!reserved.Add(path)) continue;
+                var asset = AssetDatabase.LoadMainAssetAtPath(path);
+                if (asset == null && !File.Exists(path) && !File.Exists(path + ".meta")) return path;
+                if (stamp != null && asset is T candidate && File.Exists(path) &&
+                    !AssetDatabase.LoadAllAssetsAtPath(path).Any(a => a != null && EditorUtility.IsDirty(a)) &&
+                    AssetDatabase.GetLabels(candidate).Contains(OutputLabel(path, stamp)))
                 {
-                    AssetDatabase.DeleteAsset(tempPath);
+                    reusable = candidate;
+                    return path;
                 }
             }
+        }
 
-            AssetDatabase.ImportAsset(dstCtrlPath, ImportAssetOptions.ForceUpdate);
-            return true;
+        // Legacy entry point. A file name alone never proves ownership. Keep the old GUID
+        // and all edits by refusing an occupied destination, including an orphaned .meta.
+        internal static bool OverwriteControllerPreservingGuid(string srcCtrlPath, string dstCtrlPath, string normAnimFolder)
+        {
+            if (!dstCtrlPath.StartsWith(normAnimFolder + "/", StringComparison.OrdinalIgnoreCase) ||
+                File.Exists(dstCtrlPath) || File.Exists(dstCtrlPath + ".meta") ||
+                AssetDatabase.LoadMainAssetAtPath(dstCtrlPath) != null) return false;
+            return AssetDatabase.CopyAsset(srcCtrlPath, dstCtrlPath);
         }
 
         private static void ReplaceClipsInStateMachine(

@@ -703,6 +703,12 @@ NaGIData naGatherRealtimeGI(lilFragData fd, NaVRCLVCache lvCache)
             gi.dominantDirWS = domDir;
             gi.directionality = saturate(max(lumLen, maxLen * 0.35) / max(l0Lum * 1.15, 0.10));
             gi.dominantColor = naEvaluateGeomericsSH(gi.L0, gi.L1r, gi.L1g, gi.L1b, domDir);
+            // Match the baked diffuse falloff. Do not attenuate live probes or dynamic point lights.
+            if (useBakedFallback)
+            {
+                float keep = saturate(1.0 + _NaDarkShadowLift);
+                gi.dominantColor *= keep * keep * sqrt(keep);
+            }
         }
     }
 

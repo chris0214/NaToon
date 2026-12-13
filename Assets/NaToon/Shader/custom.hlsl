@@ -177,6 +177,7 @@
     float _NaMetalSpecMul; \
     float _NaMetalTopRange; \
     float4 _NaMetalTopColor; \
+    float _NaProtectHighlights; \
     float _NaUseGTTonemap; \
     float _NaBloomGuardLimit; \
     float _NaGTStrength; \

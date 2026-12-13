@@ -224,6 +224,7 @@ namespace lilToon
 
         // 11. Per-Character GT Tonemapping (v4.0)
         private MaterialProperty _NaUseGTTonemap;
+        private MaterialProperty _NaProtectHighlights;
         private MaterialProperty _NaBloomGuardLimit;
         private static readonly string[] TonemapModeLabels = { "关闭 (0)", "防爆护色·防 Bloom (1，推荐)", "电影感 GT Tonemap (2)" };
         private MaterialProperty _NaGTStrength;
@@ -444,6 +445,7 @@ namespace lilToon
             _NaMetalTopColor        = FindProperty("_NaMetalTopColor", props, false);
 
             _NaUseGTTonemap         = FindProperty("_NaUseGTTonemap", props, false);
+            _NaProtectHighlights    = FindProperty("_NaProtectHighlights", props, false);
             _NaBloomGuardLimit      = FindProperty("_NaBloomGuardLimit", props, false);
             _NaGTStrength           = FindProperty("_NaGTStrength", props, false);
             _NaGTLinearStart        = FindProperty("_NaGTLinearStart", props, false);
@@ -553,6 +555,11 @@ namespace lilToon
             EditorGUILayout.EndHorizontal();
 
             EditorGUILayout.Space(2);
+            if (roleMixed || detectedRole == NaToonMaterialRole.Eye || detectedRole == NaToonMaterialRole.Face)
+            {
+                if (GUILayout.Button(new GUIContent("保护眼睛高光", "只处理眼睛和脸部。恢复作者开启的边缘光，眼睛同时关闭防爆、附加阴影和材质特效。可撤销。"), EditorStyles.miniButton))
+                    ForEachTargetMaterial(material, m => NaToonStylePresets.ProtectEyeHighlights(m));
+            }
             EditorGUILayout.BeginHorizontal();
             EditorGUILayout.LabelField("风格", GUILayout.Width(30f));
             if (GUILayout.Button("自然均衡", EditorStyles.miniButtonLeft, GUILayout.Height(19f)))
@@ -570,7 +577,13 @@ namespace lilToon
             EditorGUILayout.LabelField("光影", GUILayout.Width(30f));
             if (GUILayout.Button("高画质", EditorStyles.miniButtonLeft, GUILayout.Height(19f))) ForEachTargetMaterial(material, m => ApplyCoreLightingPreset(m, eco: false));
             if (GUILayout.Button("省电档", EditorStyles.miniButtonMid, GUILayout.Height(19f))) ForEachTargetMaterial(material, m => ApplyCoreLightingPreset(m, eco: true));
-            if (GUILayout.Button("关闭特效", EditorStyles.miniButtonRight, GUILayout.Height(19f))) ForEachTargetMaterial(material, m => NaToonStylePresets.DisableAllNaToonFeatures(m));
+            if (GUILayout.Button("关闭特效", EditorStyles.miniButtonMid, GUILayout.Height(19f))) ForEachTargetMaterial(material, m => NaToonStylePresets.DisableAllNaToonFeatures(m));
+            if (GUILayout.Button(new GUIContent("定位原件", "在 Project 中定位当前材质的 lilToon 原件，以便对照设置。"), EditorStyles.miniButtonRight, GUILayout.Height(19f)))
+            {
+                var source = NaToonAvatarTool.FindOriginalMaterial(material);
+                if (source != null) EditorGUIUtility.PingObject(source);
+                else Debug.LogWarning("[NaToon] 找不到对应的 lilToon 源材质。请检查源文件是否仍在工程中。", material);
+            }
             EditorGUILayout.EndHorizontal();
             NaToonEditorUI.EndCard();
 
@@ -978,8 +991,7 @@ namespace lilToon
                         }
                     }
                     EditorGUILayout.EndHorizontal();
-                    DrawProp(_NaWorldLightMatch, "环境光照融入度 (0=原版 / 1=随地图)");
-                    DrawProp(_NaDarkShadowLift, "暗部控制 (-1纯黑 / +1防死黑)");
+                    DrawProp(_NaWorldLightMatch, "环境光照融入度 (0 仍保留体积光)");
                     DrawProp(_NaBakedProbeBounce, "普通地图烘焙探针方向互动 (Light Probes)");
                     DrawProp(_NaGIStrength, "3D 体积光 / 实时探针反弹强度");
                     DrawProp(_NaGIShadowBounce, "暗部吃场景反色比例");
@@ -990,6 +1002,7 @@ namespace lilToon
                     EditorGUI.indentLevel--;
                 }
             }
+            DrawProp(_NaDarkShadowLift, "暗部控制 (也影响局部灯光和反射)");
             if (_NaUseLTCGI != null)
             {
                 EditorGUILayout.Space(3);
@@ -1236,6 +1249,8 @@ namespace lilToon
                 _NaUseGTTonemap.floatValue = next;
             }
 
+            if (_NaProtectHighlights != null)
+                DrawToggle(_NaProtectHighlights, "保护原材质高光和不受光贴花");
             if (!mixed && mode > 0)
             {
                 if (mode == 1)
@@ -1323,17 +1338,16 @@ namespace lilToon
 
         private static void ApplyCoreLightingPreset(Material m, bool eco)
         {
-            Undo.RecordObject(m, eco ? "Apply NaToon Eco Lighting Preset" : "Apply NaToon High Lighting Preset");
-            m.SetFloat("_NaSoftShadowMode", eco ? 1f : 2f);
+            NaToonStylePresets.ApplyQualityTier(m, eco ? 1 : 2, true);
+            var role = NaToonStylePresets.DetectRole(m);
+            if (role == NaToonMaterialRole.Eye || role == NaToonMaterialRole.Effect) return;
             m.SetFloat("_NaSoftShadowRadius", eco ? 2.4f : 3.2f);
             m.SetFloat("_NaSoftShadowPenumbra", 0.75f);
             m.SetFloat("_NaSoftShadowBias", 0.004f);
-            m.SetFloat("_NaUseSSCS", 1f);
             m.SetFloat("_NaSSCSLength", 0.06f);
             m.SetFloat("_NaSSCSThickness", 0.025f);
             m.SetFloat("_NaSSCSStrength", 0.65f);
             m.SetFloat("_NaSSCSBias", 0.003f);
-            m.SetFloat("_NaUseSSRim", 1f);
             m.SetFloat("_NaSSRimWidth", 2.4f);
             m.SetFloat("_NaSSRimThreshold", 0.05f);
             m.SetFloat("_NaSSRimSoftness", 0.08f);
@@ -1342,7 +1356,6 @@ namespace lilToon
             m.SetFloat("_NaSSRimShadowMask", 0.35f);
             m.SetFloat("_NaSSRimEnableLighting", 0.75f);
             m.SetFloat("_NaSSRimFallbackFresnel", 1f);
-            m.SetFloat("_NaUseRealtimeGI", 1f);
             EditorUtility.SetDirty(m);
         }
     }
