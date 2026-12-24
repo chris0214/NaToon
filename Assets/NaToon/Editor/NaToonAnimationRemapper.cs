@@ -139,7 +139,7 @@ namespace lilToon
                         foreach (var k in keys)
                         {
                             Material refMat = k.value as Material;
-                            if (refMat == null || refMat.shader == null) continue;
+                            if (refMat == null || refMat.shader == null || !report.Includes(refMat)) continue;
                             if (!matCache.ContainsKey(refMat) &&
                                 IsConvertibleStockLilToonMaterial(refMat))
                             {
@@ -176,6 +176,9 @@ namespace lilToon
         /// whose m_Materials PPtr curves reference convertible stock lilToon materials (which would revert NaToon on playback).
         /// </summary>
         public static List<AnimationClip> FindMaterialSwapClipsRevertingToStock(GameObject root)
+            => FindMaterialSwapClipsRevertingToStock(root, null);
+
+        private static List<AnimationClip> FindMaterialSwapClipsRevertingToStock(GameObject root, HashSet<Material> selected)
         {
             var result = new List<AnimationClip>();
             if (root == null) return result;
@@ -195,7 +198,7 @@ namespace lilToon
                         if (keys == null) continue;
                         foreach (var k in keys)
                         {
-                            if (k.value is Material m && IsConvertibleStockLilToonMaterial(m))
+                            if (k.value is Material m && (selected == null || selected.Contains(m)) && IsConvertibleStockLilToonMaterial(m))
                             {
                                 reverts = true;
                                 break;
@@ -298,7 +301,7 @@ namespace lilToon
             if (report != null)
             {
                 report.RemappedControllerCount = report.RemappedAnimationClipCount = 0;
-                report.RemainingSwapClipCount = FindMaterialSwapClipsRevertingToStock(root).Count;
+                report.RemainingSwapClipCount = FindMaterialSwapClipsRevertingToStock(root, report.SelectedSources).Count;
             }
 
             var slots = CollectAvatarControllerSlots(root);
@@ -329,7 +332,7 @@ namespace lilToon
                             if (keys == null) continue;
                             foreach (var k in keys)
                             {
-                                if (k.value is Material refMat && !matMap.ContainsKey(refMat) && IsConvertibleStockLilToonMaterial(refMat))
+                                if (k.value is Material refMat && report.Includes(refMat) && !matMap.ContainsKey(refMat) && IsConvertibleStockLilToonMaterial(refMat))
                                 {
                                     Material resolved = MatchExistingOrConvertStockMaterial(
                                         refMat, report.OutputFolder, materialIndex, matMap, skippedSet, report);
@@ -411,7 +414,7 @@ namespace lilToon
                 .Select(s => s.Controller).Where(c => c != null));
             var boundClips = new HashSet<AnimationClip>(bound.SelectMany(c => c.animationClips));
             int applied = remappedClipCache.Values.Count(c => boundClips.Contains(c));
-            int remaining = FindMaterialSwapClipsRevertingToStock(root).Count;
+            int remaining = FindMaterialSwapClipsRevertingToStock(root, report?.SelectedSources).Count;
             if (report != null)
             {
                 report.RemappedAnimationClipCount = applied;
@@ -598,7 +601,11 @@ namespace lilToon
                 stamp = RemapStamp(srcCtrl, effectiveClipMap.Where(p => referenced.Contains(p.Key)));
                 dstCtrlPath = ReserveOutputPath($"{normAnimFolder}/{safeCtrl}_{ctrlTag}", "controller", usedCtrlPaths,
                     stamp, out AnimatorController reusable);
-                if (reusable != null) return reusable;
+                if (reusable != null)
+                {
+                    NaToonRestore.RecordSource(reusable, srcCtrl);
+                    return reusable;
+                }
                 if (!OverwriteControllerPreservingGuid(srcCtrlPath, dstCtrlPath, normAnimFolder))
                 {
                     Debug.LogError($"[NaToon] 无法安全复制控制器，已保留现有文件 {dstCtrlPath}");
@@ -635,7 +642,11 @@ namespace lilToon
             if (layersChanged) dstAC.layers = layers;
 
             EditorUtility.SetDirty(dstAC);
-            if (dstAC != baseAC) StampOutput(dstAC, stamp);
+            if (dstAC != baseAC)
+            {
+                NaToonRestore.RecordSource(dstAC, srcCtrl);
+                StampOutput(dstAC, stamp);
+            }
             return dstAC;
         }
 
@@ -849,6 +860,27 @@ namespace lilToon
                 EditorUtility.SetDirty(working);
             }
             return working;
+        }
+
+        internal static IEnumerable<Material> SwapMaterials(GameObject root)
+        {
+            return CollectAvatarControllerSlots(root).SelectMany(s => s.Controller.animationClips)
+                .Where(c => c != null).Distinct()
+                .SelectMany(c => EnumerateMaterialCurveBindings(c).SelectMany(b =>
+                    AnimationUtility.GetObjectReferenceCurve(c, b) ?? Array.Empty<ObjectReferenceKeyframe>()))
+                .Select(k => k.value).OfType<Material>().Distinct();
+        }
+
+        internal static void PlanControllerRestore(GameObject root, NaToonRestore plan)
+        {
+            foreach (var slot in CollectAvatarControllerSlots(root))
+            {
+                var ctrl = slot.Controller;
+                if (!AssetDatabase.GetLabels(ctrl).Contains(GeneratedControllerLabel)) continue;
+                var original = NaToonRestore.SourceOf<RuntimeAnimatorController>(ctrl);
+                if (original == null) plan.Skip(ctrl);
+                else plan.Controllers.Add(() => BindControllerToSlot(slot, original));
+            }
         }
 
         private static void BindControllerToSlot(ControllerSlot slot, RuntimeAnimatorController replacementCtrl)

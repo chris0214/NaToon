@@ -400,6 +400,7 @@ namespace lilToon
                 AssetDatabase.CreateAsset(cloned, assetPath);
                 clonedPersisted = true;
                 finalAsset = cloned;
+                NaToonRestore.RecordSource(finalAsset, srcMesh);
             }
             AssetDatabase.SaveAssets();
 

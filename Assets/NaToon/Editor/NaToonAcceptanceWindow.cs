@@ -26,6 +26,11 @@ namespace lilToon
         private Vector2 _scopeScrollPos;
         private Texture2D _rampPreviewTex;
         private readonly HashSet<Material> _selectedScopeMats = new HashSet<Material>();
+        private GameObject _scanRoot;
+        private List<Material> _candidates;
+        private Vector2 _candidateScroll;
+        private readonly HashSet<Material> _checkedSources = new HashSet<Material>();
+        private readonly HashSet<Material> _restoredSources = new HashSet<Material>();
 
         // Flat 1-level foldouts
         private bool _foldHealth = false;
@@ -307,7 +312,7 @@ namespace lilToon
 
             if (!string.IsNullOrEmpty(noticeThisFrame))
             {
-                NaToonEditorUI.DrawCallout(noticeThisFrame, NaCalloutKind.Success);
+                NaToonEditorUI.DrawCallout(noticeThisFrame, noticeThisFrame.StartsWith("已部分还原") ? NaCalloutKind.Warning : NaCalloutKind.Success);
             }
 
             if (allMats.Count > 0 && targetBodyRef != null)
@@ -337,6 +342,95 @@ namespace lilToon
         //======================================================================================================================
         // Compact Fixed Top Toolbar + Active Material Scope Selector (Zero right-edge clipping!)
         //======================================================================================================================
+        private void DrawConversionActions(List<Material> allMats, List<Material> targetMats, bool isCustomScope)
+        {
+            if (_scanRoot != _targetAvatar)
+            {
+                _candidates = null;
+                _restoredSources.Clear();
+                _scanRoot = _targetAvatar;
+            }
+            if (_targetAvatar == null) return;
+            if (EditorUtility.IsPersistent(_targetAvatar) || EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                EditorGUILayout.HelpBox("请退出播放模式，在场景中选择角色后再转换或还原。", MessageType.Info);
+                return;
+            }
+            if (allMats.Count == 0 && HasShaderPrefix(_targetAvatar, "lilToon") &&
+                NaToonEditorUI.DrawAccentButton("一键无损转为 NaToon + 烘焙头发 UV7", NaToonEditorUI.AccentBrand, 26f))
+            {
+                NaToonAvatarTool.ConvertWithDialog(_targetAvatar);
+                _statusNotice = "";
+                _restoredSources.Clear();
+                _candidates = null;
+                GUIUtility.ExitGUI();
+            }
+
+            EditorGUILayout.BeginHorizontal();
+            if (GUILayout.Button("转换新增材质", EditorStyles.miniButtonLeft))
+            {
+                _candidates = NaToonAvatarTool.ScanConvertibleMaterials(_targetAvatar);
+                _checkedSources.Clear();
+                foreach (var mat in _candidates)
+                    if (!_restoredSources.Contains(mat)) _checkedSources.Add(mat);
+                _candidateScroll = Vector2.zero;
+            }
+            using (new EditorGUI.DisabledScope(!isCustomScope && allMats.Count != 1))
+            {
+                if (GUILayout.Button(new GUIContent("还原选中材质", "先在材质栏单选或多选。仅还原材质槽。"), EditorStyles.miniButtonMid))
+                    RestoreBindings(targetMats);
+            }
+            if (GUILayout.Button("还原整个角色", EditorStyles.miniButtonRight)) RestoreBindings(null);
+            EditorGUILayout.EndHorizontal();
+            if (_candidates == null) return;
+
+            _candidates.RemoveAll(m => m == null);
+            _checkedSources.RemoveWhere(m => m == null);
+            EditorGUILayout.LabelField($"待转换 lilToon · 已选 {_checkedSources.Count}/{_candidates.Count}（含换装动画）", NaToonEditorUI.MiniMutedStyle);
+            if (_candidates.Count > 0)
+            {
+                _candidateScroll = EditorGUILayout.BeginScrollView(_candidateScroll, GUILayout.Height(Mathf.Min(110, 22 * _candidates.Count + 4)));
+                foreach (var mat in _candidates)
+                {
+                    EditorGUILayout.BeginHorizontal();
+                    bool check = EditorGUILayout.Toggle(_checkedSources.Contains(mat), GUILayout.Width(18));
+                    if (check) _checkedSources.Add(mat); else _checkedSources.Remove(mat);
+                    string label = mat.isVariant ? $"[变体] {mat.name}" : mat.name;
+                    if (GUILayout.Button(new GUIContent(label, AssetDatabase.GetAssetPath(mat)), EditorStyles.objectField))
+                        EditorGUIUtility.PingObject(mat);
+                    EditorGUILayout.EndHorizontal();
+                }
+                EditorGUILayout.EndScrollView();
+            }
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(_checkedSources.Count == 0))
+            {
+                if (GUILayout.Button("转换勾选项"))
+                {
+                    var selected = new HashSet<Material>(_checkedSources);
+                    selected.IntersectWith(NaToonAvatarTool.ScanConvertibleMaterials(_targetAvatar));
+                    if (selected.Count > 0) NaToonAvatarTool.ConvertWithDialog(_targetAvatar, selected);
+                    _statusNotice = "";
+                    _restoredSources.ExceptWith(selected);
+                    _candidates = null;
+                    GUIUtility.ExitGUI();
+                }
+            }
+            if (GUILayout.Button("收起")) _candidates = null;
+            EditorGUILayout.EndHorizontal();
+        }
+
+        private void RestoreBindings(List<Material> selected)
+        {
+            var plan = new NaToonRestore(_targetAvatar, selected);
+            if (!plan.Confirm()) return;
+            _restoredSources.UnionWith(plan.RestoredSources);
+            _candidates = null;
+            _statusNotice = (plan.Skipped == 0 ? "还原完成。" : "已部分还原。") + plan.Summary;
+            _selectedScopeMats.Clear();
+            GUIUtility.ExitGUI();
+        }
+
         private void DrawCompactTopBar(List<Material> allMats, List<Material> targetMats, List<Material> targetHairMats, bool isCustomScope)
         {
             NaToonEditorUI.BeginCard(NaToonEditorUI.AccentBrand);
@@ -355,39 +449,11 @@ namespace lilToon
             if (GUILayout.Button("自动", EditorStyles.miniButtonRight, GUILayout.Width(38f))) { _targetAvatar = null; _selectedScopeMats.Clear(); AutoBindAvatar(false); _statusNotice = ""; }
             EditorGUILayout.EndHorizontal();
 
+            DrawConversionActions(allMats, targetMats, isCustomScope);
             if (allMats.Count == 0)
             {
-                EditorGUILayout.Space(4);
-                if (_targetAvatar != null && HasShaderPrefix(_targetAvatar, "lilToon"))
-                {
-                    if (NaToonEditorUI.DrawAccentButton("一键无损转为 NaToon + 烘焙头发 UV7", NaToonEditorUI.AccentBrand, 26f))
-                    {
-                        string targetFolder = NaToonAvatarTool.BuildAvatarMaterialFolder(_targetAvatar);
-                        NaToonConversionReport report = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(_targetAvatar, targetFolder, highQuality: true, cloneMaterials: true, autoRemapAnimations: false);
-                        int baked = NaToonAvatarTool.BakeHairUV7ForAvatar(_targetAvatar, skipAlreadyBaked: true, newlyConvertedMaterials: report.NewlyConvertedMaterials);
-                        if (report.AffectedAnimationClips.Count > 0)
-                        {
-                            bool remapNow = EditorUtility.DisplayDialog(
-                                "检测到换装/切材质动画",
-                                $"检测到 {report.AffectedAnimationClips.Count} 个动画剪辑引用了原版材质。是否无损生成重映射后的动画副本并绑定？（不修改原始动画）",
-                                "无损重映射（推荐）", "暂不处理");
-                            if (remapNow)
-                            {
-                                NaToonAvatarTool.RemapAvatarAnimationsNonDestructive(_targetAvatar, report.MaterialMap, targetFolder + "/Animations", report);
-                            }
-                        }
-                        AssetDatabase.SaveAssets();
-                        SceneView.RepaintAll();
-                        string skipHint = report.SkippedSpecialMaterials.Count > 0 ? $"，保留 {report.SkippedSpecialMaterials.Count} 个特殊材质" : "";
-                        string animHint = report.RemappedAnimationClipCount > 0 ? $"，重映射 {report.RemappedAnimationClipCount} 个动画" : "";
-                        if (report.RemainingSwapClipCount > 0) animHint += $"，仍有 {report.RemainingSwapClipCount} 个动画需检查";
-                        _statusNotice = $"已无损转换「{_targetAvatar.name}」（{report.ConvertedMaterialCount} 材质，烘焙 {baked} 头发{skipHint}{animHint}）。";
-                    }
-                }
-                else
-                {
+                if (_targetAvatar == null)
                     EditorGUILayout.LabelField("请拖入角色，或选中角色后点「选中」。", NaToonEditorUI.MiniMutedStyle);
-                }
                 NaToonEditorUI.EndCard();
                 return;
             }

@@ -1,4 +1,4 @@
-# NaToon 5.0.0
+# NaToon 5.1.0
 
 基于 `lilToon` 自定义着色器扩展机制编写的 VRChat 卡通渲染扩展（Unity `2022.3.22f1` · Built-in Render Pipeline）。
 
@@ -23,11 +23,22 @@ NaToon 作为独立扩展存放于 `Assets/NaToon/`，不改动原版 `lilToon`�
 ## 快速开始
 
 1. 本地安装包位于 `Release/`。已发布版本也可从 [Releases](https://github.com/chris0214/NaToon/releases) 下载。
-   - **普通安装**：`NaToon_v5.0.0.unitypackage`（双击导入 Unity）
-   - **VCC / VPM**：`com.natoon.shader-5.0.0.zip`（面向角色端；若要在地图工程中使用 `WorldGI/UdonSharp`，请改用 `.unitypackage` 导入至 `Assets/`）
+   - **普通安装**：`NaToon_v5.1.0.unitypackage`（双击导入 Unity）
+   - **VCC / VPM**：`com.natoon.shader-5.1.0.zip`（面向角色端；若要在地图工程中使用 `WorldGI/UdonSharp`，请改用 `.unitypackage` 导入至 `Assets/`）
 2. 在 Hierarchy 中选中角色根节点，执行顶部菜单 `NaToon / 一键转换选中角色`。工具会把材质克隆到 `Assets/NaToon_Materials/<角色名>/`，不修改原材质与原模型。
 3. 打开菜单 `NaToon / NaToon` 调整参数；顶部「调参目标材质」栏可直接点选单个材质独调，或按住 `Shift`/`Ctrl` 多选。
 4. 上传前展开「上传体检」，确认换装动画、刘海投影和网格通道的检查结果，保存场景后在游戏里验证。
+
+## 5.1 换装与还原
+
+选中场景中的角色根节点，打开 `NaToon / NaToon`。
+
+- 加了衣服或头发，点「转换新增材质」，核对清单后点「转换勾选项」。已有 NaToon 材质保留手调参数。
+- 支持带父材质的 lilToon 变体。旧版转换后仍显示 lilToon 的衣服，可在「转换新增材质」勾选对应变体重新转换。只解除新副本的继承关系，原件和旧副本保留。
+- 想换回某件衣服的原材质，在顶部点选它，再点「还原选中材质」。使用同一材质的部位会一起换回。换装动画仍可能切回 NaToon。
+- 想整身换回原版，点「还原整个角色」。确认窗口会列出可还原的材质槽、头发网格和动画控制器，以及找不到原件的项目。还原支持撤销，副本会保留。
+
+旧版头发网格和控制器可能缺少来源记录，工具会保留无法确认的副本。[查看还原范围和旧版注意事项](Assets/NaToon/README.md)
 
 ## 5.0 升级提示
 

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Collections.Generic;
 using UnityEditor.Animations;
 using UnityEditor;
@@ -16,6 +17,8 @@ namespace lilToon
             foreach (var path in Directory.GetFiles("Assets/NaToon/Shader", "*.lilcontainer", SearchOption.AllDirectories))
                 AssetDatabase.ImportAsset(path.Replace((char)92, '/'), ImportAssetOptions.ForceUpdate);
             CheckContactShadows();
+            CheckMaterialVariants();
+            CheckRestore();
             CheckConversion();
             var args = Environment.GetCommandLineArgs();
             int sampleArg = Array.IndexOf(args, "-naToonSamples");
@@ -81,6 +84,242 @@ namespace lilToon
             finally
             {
                 Object.DestroyImmediate(quad);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        public static void CheckMaterialVariants()
+        {
+            string folder = "Assets/NaVariant_" + Guid.NewGuid().ToString("N");
+            string output = folder + "/Out";
+            AssetDatabase.CreateFolder("Assets", Path.GetFileName(folder));
+            var avatar = new GameObject("Shinano");
+            try
+            {
+                var renderer = avatar.AddComponent<SkinnedMeshRenderer>();
+                var parent = new Material(Shader.Find("lilToon")) { name = "Main_5", renderQueue = 2117 };
+                var tex = new Texture2D(2, 2);
+                AssetDatabase.CreateAsset(tex, folder + "/Pattern.asset");
+                parent.SetTexture("_MainTex", tex);
+                parent.SetTextureScale("_MainTex", new Vector2(2, 3));
+                parent.SetFloat("_Cutoff", 0.37f);
+                AssetDatabase.CreateAsset(parent, folder + "/Main_5.mat");
+                Material Child(Material source, string name, Color tint)
+                {
+                    var m = new Material(source.shader) { name = name, parent = source };
+                    m.RevertAllPropertyOverrides();
+                    m.SetColor("_Color", tint);
+                    AssetDatabase.CreateAsset(m, folder + "/" + name + ".mat");
+                    return m;
+                }
+                var dress = Child(parent, "Main_1", Color.cyan);
+                var skirt = Child(parent, "Skirt", Color.red);
+                var offset = new Vector2(0.25f, 0.5f);
+                skirt.SetTextureOffset("_MainTex", offset);
+                EditorUtility.SetDirty(skirt);
+                var swap = Child(skirt, "SkirtSwap", Color.green);
+                var animator = avatar.AddComponent<Animator>();
+                var clip = new AnimationClip();
+                AssetDatabase.CreateAsset(clip, folder + "/Swap.anim");
+                var binding = EditorCurveBinding.PPtrCurve("", typeof(SkinnedMeshRenderer), "m_Materials.Array.data[0]");
+                AnimationUtility.SetObjectReferenceCurve(clip, binding, new[] {
+                    new ObjectReferenceKeyframe { time = 0, value = swap },
+                    new ObjectReferenceKeyframe { time = 1, value = dress } });
+                var ctrl = AnimatorController.CreateAnimatorControllerAtPathWithClip(folder + "/FX.controller", clip);
+                animator.runtimeAnimatorController = ctrl;
+                renderer.sharedMaterials = new[] { dress, skirt, dress };
+                AssetDatabase.SaveAssets();
+                var inputs = new[] { parent, dress, skirt, swap };
+                Require(dress.GetTexture("_MainTex") == tex && Mathf.Approximately(dress.GetFloat("_Cutoff"), 0.37f) &&
+                    dress.renderQueue == parent.renderQueue && swap.GetTextureOffset("_MainTex") == offset, "Invalid inheritance fixture");
+                var before = inputs.ToDictionary(m => m, m => File.ReadAllBytes(AssetDatabase.GetAssetPath(m)));
+                var report = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, output, true, true, true,
+                    new HashSet<Material> { dress, swap });
+                var copy = renderer.sharedMaterial;
+                Require(copy != dress && !copy.isVariant && copy.shader == Shader.Find("NaToon"),
+                    "Variant copy is still parented or uses the wrong shader: " + copy.shader.name);
+                Require(report.ConvertedMaterialCount == 2 && report.ConvertedVariantCount == 2 &&
+                    report.ConversionFailures.Count == 0 && report.RemappedAnimationClipCount == 1 &&
+                    renderer.sharedMaterials[1] == skirt && renderer.sharedMaterials[2] == copy, "Variant selection");
+                var keys = AnimationUtility.GetObjectReferenceCurve(animator.runtimeAnimatorController.animationClips[0], binding);
+                var animated = (Material)keys[0].value;
+                Require(animated != swap && !animated.isVariant && animated.shader == copy.shader &&
+                    animated.GetColor("_Color") == Color.green && animated.GetTextureOffset("_MainTex") == offset &&
+                    keys[1].value == copy, "Nested or animation-only variant");
+                AssetDatabase.SaveAssets();
+                AssetDatabase.ImportAsset(AssetDatabase.GetAssetPath(copy), ImportAssetOptions.ForceSynchronousImport | ImportAssetOptions.ForceUpdate);
+                Require(!copy.isVariant && copy.shader == Shader.Find("NaToon") && copy.GetColor("_Color") == Color.cyan &&
+                    copy.GetTexture("_MainTex") == tex && copy.GetTextureScale("_MainTex") == new Vector2(2, 3) &&
+                    Mathf.Approximately(copy.GetFloat("_Cutoff"), 0.37f),
+                    $"Variant lost tint, inherited texture or cutoff: {copy.GetColor("_Color")}, {copy.GetTexture("_MainTex")}, {copy.GetTextureScale("_MainTex")}, {copy.GetFloat("_Cutoff")}");
+                Require(copy.renderQueue == dress.renderQueue, $"Changed queue: {copy.renderQueue} expected {dress.renderQueue}");
+                copy.SetFloat("_NaUseSSCS", 0);
+                EditorUtility.SetDirty(copy);
+                var again = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, output, true, true);
+                Require(again.ConvertedMaterialCount == 1 && renderer.sharedMaterials[1] != copy &&
+                    renderer.sharedMaterials[1].GetColor("_Color") == Color.red && copy.GetFloat("_NaUseSSCS") == 0,
+                    "Sibling variants merged or previous settings reset");
+                new NaToonRestore(avatar).Apply();
+                Require(renderer.sharedMaterials.SequenceEqual(new[] { dress, skirt, dress }) &&
+                    animator.runtimeAnimatorController == ctrl, "Did not restore exact variant references");
+
+                // V5.0 could report success while leaving a renamed lilToon variant attached.
+                Material FailedCopy(Material m, string suffix)
+                {
+                    string key = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(m));
+                    string stem = m.name.Replace("_NaToon", "") + "_" + key.Substring(0, 8) + suffix + "_NaToon";
+                    var failed = new Material(m) { name = stem };
+                    failed.SetOverrideTag("NaToonSourceGuid", key);
+                    failed.SetOverrideTag("NaToonSourceName", m.name);
+                    AssetDatabase.CreateAsset(failed, folder + "/" + stem + ".mat");
+                    return failed;
+                }
+                var earlier = FailedCopy(dress, "");
+                var broken = FailedCopy(earlier, "_2");
+                broken.SetColor("_Color", Color.magenta);
+                EditorUtility.SetDirty(broken);
+                AssetDatabase.SaveAssets();
+                renderer.sharedMaterials = new[] { broken };
+                string repair = folder + "/Repair";
+                var fixedReport = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, repair, true, true);
+                var repaired = renderer.sharedMaterial;
+                Require(fixedReport.ConvertedMaterialCount == 1 && repaired.shader == Shader.Find("NaToon") &&
+                    !repaired.isVariant && repaired.GetColor("_Color") == Color.magenta && broken.parent == parent &&
+                    broken.shader == parent.shader, "Legacy copy repair lost edits or mutated old file");
+                var repeat = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, repair, true, true);
+                Require(repeat.ConvertedMaterialCount == 0 && renderer.sharedMaterial == repaired &&
+                    AssetDatabase.FindAssets("t:Material", new[] { repair }).Length == 1, "Repeated variant conversion duplicated files");
+                new NaToonRestore(avatar, new[] { repaired }).Apply();
+                Require(renderer.sharedMaterial == dress, "Restored failed copy instead of real source");
+                NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, repair, true, true);
+                Require(renderer.sharedMaterial == repaired, "Lost repaired copy on reconversion");
+                renderer.sharedMaterials = new[] { broken, earlier };
+                var multi = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, repair, true, true);
+                Require(multi.ConvertedVariantCount == 1 && renderer.sharedMaterial == repaired &&
+                    renderer.sharedMaterials[1] != repaired && renderer.sharedMaterials[1].GetColor("_Color") == Color.cyan,
+                    "Separate failed copies lost independent edits");
+                renderer.sharedMaterials = new[] { dress };
+                var direct = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, null, true, false);
+                Require(direct.ConvertedMaterialCount == 0 && direct.ConversionFailures.Count == 1 &&
+                    renderer.sharedMaterial == dress && dress.parent == parent,
+                    "In-place conversion must never detach a source variant");
+                AssetDatabase.SaveAssets();
+                foreach (var pair in before)
+                    Require(pair.Value.SequenceEqual(File.ReadAllBytes(AssetDatabase.GetAssetPath(pair.Key))), "Source changed: " + pair.Key.name);
+                Debug.Log("[NaToon-V5.1] PASS variants, inherited maps/queue, overrides, animation, reimport, legacy repair, reuse and restore");
+            }
+            finally
+            {
+                Object.DestroyImmediate(avatar);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
+        public static void CheckRestore()
+        {
+            string id = "NaToonRestore_" + Guid.NewGuid().ToString("N");
+            var avatar = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            avatar.name = id;
+            string folder = "Assets/" + id;
+            string output = NaToonAvatarTool.BuildAvatarMaterialFolder(avatar);
+            string bakePath = null;
+            AssetDatabase.CreateFolder("Assets", id);
+            try
+            {
+                Material Stock(string name)
+                {
+                    var m = new Material(Shader.Find("lilToon")) { name = name };
+                    AssetDatabase.CreateAsset(m, folder + "/" + name + ".mat");
+                    return m;
+                }
+                var face = Stock("Face");
+                var hair = Stock("Hair");
+                var coat = Stock("Coat");
+                var swap = Stock("Swap");
+                var r = avatar.GetComponent<Renderer>();
+                r.sharedMaterials = new[] { face, hair, face };
+                var filter = avatar.GetComponent<MeshFilter>();
+                var mesh = Object.Instantiate(filter.sharedMesh);
+                mesh.name = "Hair";
+                AssetDatabase.CreateAsset(mesh, folder + "/Hair.asset");
+                filter.sharedMesh = mesh;
+                var first = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, output, true, true);
+                var faceCopy = first.MaterialMap[face];
+                var hairCopy = first.MaterialMap[hair];
+                faceCopy.SetFloat("_NaUseSSCS", 1);
+                EditorUtility.SetDirty(faceCopy);
+                var baked = NaToonHairNormalBaker.BakeRendererHairToUV7(r, NaHairBakeSourceMode.MeshBoundsSphere,
+                    Vector3.zero, Vector3.one, .15f, null, null, out string reason);
+                Require(baked != null && baked != mesh, "Hair bake: " + reason);
+                bakePath = AssetDatabase.GetAssetPath(baked);
+                var extra = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                extra.transform.SetParent(avatar.transform);
+                extra.SetActive(false);
+                var other = extra.GetComponent<Renderer>();
+                other.sharedMaterial = coat;
+                var animator = avatar.AddComponent<Animator>();
+                var clip = new AnimationClip { name = "Outfit" };
+                AssetDatabase.CreateAsset(clip, folder + "/Swap.anim");
+                var binding = EditorCurveBinding.PPtrCurve("", typeof(MeshRenderer), "m_Materials.Array.data[0]");
+                AnimationUtility.SetObjectReferenceCurve(clip, binding, new[] {
+                    new ObjectReferenceKeyframe { time = 0, value = swap },
+                    new ObjectReferenceKeyframe { time = 1, value = face } });
+                var controller = AnimatorController.CreateAnimatorControllerAtPathWithClip(folder + "/FX.controller", clip);
+                animator.runtimeAnimatorController = controller;
+                AssetDatabase.SaveAssets();
+                var partial = new NaToonRestore(avatar, new[] { faceCopy });
+                Require(partial.MaterialSlots == 2 && partial.Meshes == 0 && partial.ControllerSlots == 0, "Partial preview");
+                partial.Apply();
+                Require(r.sharedMaterials[0] == face && r.sharedMaterials[2] == face &&
+                    r.sharedMaterials[1] == hairCopy && filter.sharedMesh == baked, "Partial scope or shared slot");
+                var scan = NaToonAvatarTool.ScanConvertibleMaterials(avatar);
+                Require(scan.Count == 3 && scan.Contains(face) && scan.Contains(swap) && scan.Contains(coat), "Scan missed inactive or animated material");
+                var incremental = NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, output, true, true, true,
+                    new HashSet<Material> { coat, swap });
+                Require(other.sharedMaterial != coat && r.sharedMaterial == face && faceCopy.GetFloat("_NaUseSSCS") == 1,
+                    "Incremental converted an unchecked item or reset tuning");
+                var remapped = animator.runtimeAnimatorController;
+                Require(remapped != controller && incremental.RemappedAnimationClipCount == 1, "Controller not remapped");
+                Require(incremental.RemainingSwapClipCount == 0, "Unselected animation material reported as a failure");
+                var keys = AnimationUtility.GetObjectReferenceCurve(remapped.animationClips[0], binding);
+                Require(keys[0].value != swap && keys[1].value == face, "Animation did not respect selection");
+                var meshLabels = AssetDatabase.GetLabels(baked);
+                var controllerLabels = AssetDatabase.GetLabels(remapped);
+                AssetDatabase.SetLabels(baked, meshLabels.Where(l => !l.StartsWith("NaToonOrigin51_")).ToArray());
+                AssetDatabase.SetLabels(remapped, controllerLabels.Where(l => !l.StartsWith("NaToonOrigin51_")).ToArray());
+                var legacy = new NaToonRestore(avatar);
+                Require(legacy.Skipped == 2 && legacy.Meshes == 0 && legacy.ControllerSlots == 0 && legacy.MaterialSlots == 2,
+                    "Legacy assets without provenance: " + legacy.Summary);
+                AssetDatabase.SetLabels(baked, meshLabels);
+                AssetDatabase.SetLabels(remapped, controllerLabels);
+                var all = new NaToonRestore(avatar);
+                Require(all.Meshes == 1 && all.MaterialSlots == 2 && all.ControllerSlots == 1 && all.Skipped == 0, all.Summary);
+                all.Apply();
+                Require(filter.sharedMesh == mesh && r.sharedMaterials[1] == hair && other.sharedMaterial == coat &&
+                    animator.runtimeAnimatorController == controller, "Full restore lost bindings");
+                Require(!new NaToonRestore(avatar).HasChanges, "Second restore should be empty");
+                Undo.PerformUndo();
+                Require(filter.sharedMesh == baked && r.sharedMaterials[1] == hairCopy && other.sharedMaterial != coat &&
+                    animator.runtimeAnimatorController == remapped, "Restore not atomic on Undo");
+                Undo.PerformRedo();
+                Require(filter.sharedMesh == mesh && animator.runtimeAnimatorController == controller, "Restore redo");
+                Require(NaToonAvatarTool.BuildAvatarMaterialFolder(avatar) == output, "Lost tuned folder");
+                var sameName = new GameObject(id);
+                try { Require(NaToonAvatarTool.BuildAvatarMaterialFolder(sameName) != output, "Reused unrelated folder"); }
+                finally { Object.DestroyImmediate(sameName); }
+                NaToonAvatarTool.ConvertAvatarHierarchyToNaToonWithReport(avatar, null, true, true);
+                Require(r.sharedMaterial == faceCopy && faceCopy.GetFloat("_NaUseSSCS") == 1, "Tuned clone not reused");
+                AssetDatabase.DeleteAsset(folder + "/Face.mat");
+                var missing = new NaToonRestore(avatar, new[] { faceCopy });
+                Require(missing.Skipped == 1 && !missing.HasChanges && r.sharedMaterial == faceCopy, "Missing origin was guessed");
+                Debug.Log("[NaToon-V5.1] PASS scan, selected restore, inactive clothing, animation selection, mesh, Undo/Redo, clone reuse, missing origin");
+            }
+            finally
+            {
+                Object.DestroyImmediate(avatar);
+                if (!string.IsNullOrEmpty(bakePath) && bakePath.StartsWith("Assets/NaToon_BakedMeshes/" + id))
+                    AssetDatabase.DeleteAsset(bakePath);
+                AssetDatabase.DeleteAsset(output);
                 AssetDatabase.DeleteAsset(folder);
             }
         }

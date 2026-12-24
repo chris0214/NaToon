@@ -11,17 +11,17 @@ namespace lilToon
     /// <summary>
     /// Dev-project-only clean release exporter for NaToon.
     /// Runs a pre-export hygiene scan on Assets/NaToon/ + shader compile verification,
-    /// then exports BOTH Release/NaToon_v5.0.0.unitypackage AND Release/com.natoon.shader-5.0.0.zip (with root package.json!).
+    /// then exports BOTH Release/NaToon_v5.1.0.unitypackage AND Release/com.natoon.shader-5.1.0.zip (with root package.json!).
     /// </summary>
     public static class NaToonReleaseExporter
     {
-        public const string ReleaseVersion = "5.0.0";
+        public const string ReleaseVersion = "5.1.0";
 
         private static readonly Regex ForbiddenDevPattern = new Regex(
             @"\b(Salt_v1|Amatousagi|First3D|Amayo|NaToon_SaltMaterials|NaToonBenchmarkScenes|Genshin|StarRail|Endfield|Wuthering|WuWa|miHoYo|HoYoverse|Hypergryph|DanbaidongRP|Bangboo)\b|测试用/|原神|星铁|崩铁|终末地|鸣潮|绝区零",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        [MenuItem("NaToon/发布工具/导出干净的 NaToon_v5.0.0 发布包 (.unitypackage + VPM .zip)", false, 200)]
+        [MenuItem("NaToon/发布工具/导出干净的 NaToon_v5.1.0 发布包 (.unitypackage + VPM .zip)", false, 200)]
         public static void ExportCleanUnityPackageInteractive()
         {
             string outPkgPath, outZipPath;

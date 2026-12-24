@@ -55,6 +55,25 @@ namespace lilToon
             return diskMat.shader.name != null && diskMat.shader.name.Contains("NaToon");
         }
 
+        // Old conversions could leave a lilToon variant bound to a chain of failed copies.
+        // Follow only verified copy links, never the actual parent or a name-only match.
+        internal static Material VariantOrigin(Material input)
+        {
+            if (!input.isVariant) return input;
+            var current = input;
+            var visited = new HashSet<Material>();
+            while (current.name.EndsWith("_NaToon", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!visited.Add(current)) return input;
+                var source = NaToonAvatarTool.FindOriginalMaterial(current);
+                if (source == null || !source.isVariant || source.parent != current.parent ||
+                    ExtractTrailingHexTag(current.name) != NaToonAvatarTool.ComputeShortSourceTag(source, source.name))
+                    break;
+                current = source;
+            }
+            return current;
+        }
+
         internal static NaToonPathSlotStatus InspectMaterialOutputSlot(
             string candidatePath,
             Material srcMat,
@@ -164,6 +183,9 @@ namespace lilToon
             {
                 BySourceKey[taggedKey] = m;
             }
+            string repairInput = m.GetTag(NaToonAvatarTool.RepairInputTagKey, false, "");
+            if (!string.IsNullOrEmpty(repairInput) && !BySourceKey.ContainsKey(repairInput))
+                BySourceKey[repairInput] = m;
 
             string stem = !string.IsNullOrEmpty(p) ? Path.GetFileNameWithoutExtension(p) : m.name;
             if (!string.IsNullOrEmpty(stem) && stem.EndsWith("_NaToon", StringComparison.OrdinalIgnoreCase))
